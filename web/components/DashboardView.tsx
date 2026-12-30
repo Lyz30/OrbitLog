@@ -54,7 +54,10 @@ export function DashboardView({
     {
       label: "估算算力价值",
       value: fmtCost(t.estimatedCostUsd),
-      sub: "按公开阶梯单价透明估算",
+      sub:
+        t.cacheSavedUsd > 0
+          ? `Prompt Cache 帮你省了 ${fmtCost(t.cacheSavedUsd)}`
+          : "按公开阶梯单价透明估算",
       icon: Coins,
     },
     {

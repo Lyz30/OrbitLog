@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import {
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Download,
   FileCode2,
   FileText,
@@ -10,6 +12,7 @@ import {
   Search,
   Wrench,
 } from "lucide-react";
+import { MarkdownBody } from "./MarkdownBody";
 import type {
   ProviderId,
   SearchHit,
@@ -179,6 +182,7 @@ export function SessionsView({
               <option value="antigravity">Antigravity (反重力)</option>
               <option value="claude_code">Claude Code</option>
               <option value="codex">OpenAI Codex</option>
+              <option value="cursor">Cursor</option>
               <option value="chatgpt">ChatGPT</option>
               <option value="claude_web">Claude Web</option>
             </select>
@@ -438,7 +442,18 @@ function MessageCard({
 }) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [thinkOpen, setThinkOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
+
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div
@@ -451,7 +466,7 @@ function MessageCard({
       }}
     >
       <div
-        className="flex items-center justify-between text-[11px]"
+        className="flex items-center justify-between text-[11px] gap-2"
         style={{ color: "var(--text-muted)" }}
       >
         <span className="font-semibold" style={{ color: "var(--text)" }}>
@@ -461,12 +476,24 @@ function MessageCard({
               ? `AI${message.model ? ` · ${message.model}` : ""}`
               : message.role.toUpperCase()}
         </span>
-        <span className="code-font">
-          {fmtDateTime(message.timestamp)}
-          {message.inputTokens + message.outputTokens > 0
-            ? ` · ${fmtTokens(message.inputTokens + message.outputTokens)} tok`
-            : ""}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="code-font">
+            {fmtDateTime(message.timestamp)}
+            {message.inputTokens + message.outputTokens > 0
+              ? ` · ${fmtTokens(message.inputTokens + message.outputTokens)} tok`
+              : ""}
+          </span>
+          {message.content && (
+            <button
+              onClick={copyMessage}
+              title="复制本条内容"
+              className="inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer text-[11px] px-1.5 py-0.5 rounded hover:opacity-80"
+              style={{ color: copied ? "#10b981" : "var(--text-muted)" }}
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+            </button>
+          )}
+        </div>
       </div>
 
       {showThinking && message.thinking && (
@@ -497,11 +524,7 @@ function MessageCard({
         </div>
       )}
 
-      {message.content && (
-        <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
-          {message.content}
-        </div>
-      )}
+      {message.content && <MarkdownBody content={message.content} />}
 
       {message.errorText && (
         <div className="text-xs px-3 py-2 rounded-lg bg-red-500/15 text-red-400">

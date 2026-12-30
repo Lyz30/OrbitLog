@@ -121,6 +121,17 @@ export function estimateCostUsd(
   return Math.round(cost * 10000) / 10000;
 }
 
+export function estimateCacheSavedUsd(
+  model: string | null | undefined,
+  cacheReadTokens: number
+): number {
+  if (!cacheReadTokens || cacheReadTokens <= 0) return 0;
+  const p = getModelPricing(model);
+  const diff = Math.max(0, p.inputPerMillion - p.cacheReadPerMillion);
+  const saved = (cacheReadTokens / 1_000_000) * diff;
+  return Math.round(saved * 10000) / 10000;
+}
+
 export function estimateTextTokens(text: string | null | undefined): number {
   if (!text) return 0;
   let cjk = 0;

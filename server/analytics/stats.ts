@@ -12,6 +12,7 @@ import type {
 } from "../../shared/types.js";
 import type { OrbitStore } from "../db/store.js";
 import {
+  estimateCacheSavedUsd,
   estimateCostUsd,
   PROVIDER_LABELS,
   TOOL_CATEGORY_LABELS,
@@ -91,6 +92,7 @@ export function computeStatsOverview(
   let thinkingTokens = 0;
   let totalTokens = 0;
   let estimatedCostUsd = 0;
+  let cacheSavedUsd = 0;
   let totalDurationMs = 0;
 
   const providerMap = new Map<ProviderId, ProviderBreakdown>();
@@ -114,6 +116,7 @@ export function computeStatsOverview(
   let agyOutput = 0;
   let agyTotalTokens = 0;
   let agyCost = 0;
+  let agyCacheSaved = 0;
   const agyChannelMap = new Map<
     string,
     { channel: string; label: string; sessions: number; messages: number; totalTokens: number }
@@ -139,6 +142,10 @@ export function computeStatsOverview(
     const thTok = Number(s.thinking_tokens ?? 0);
     const totTok = Number(s.total_tokens ?? 0);
     const cost = Number(s.estimated_cost_usd ?? 0);
+    const saved = estimateCacheSavedUsd(
+      s.primary_model ? String(s.primary_model) : null,
+      crTok
+    );
     const dur = Number(s.duration_ms ?? 0);
     const startedAt = Number(s.started_at ?? 0);
 
@@ -154,6 +161,7 @@ export function computeStatsOverview(
     thinkingTokens += thTok;
     totalTokens += totTok;
     estimatedCostUsd += cost;
+    cacheSavedUsd += saved;
     totalDurationMs += dur;
 
     const pEntry = providerMap.get(provider) ?? {
@@ -234,6 +242,7 @@ export function computeStatsOverview(
       agyOutput += outTok;
       agyTotalTokens += totTok;
       agyCost += cost;
+      agyCacheSaved += saved;
 
       const ch = String(s.sub_source ?? "native");
       const chLabel =
@@ -475,6 +484,15 @@ export function computeStatsOverview(
     totalTokens: agyTotalTokens,
     cacheHitRate: agyInput > 0 ? round4(Math.min(1, agyCacheRead / agyInput)) : 0,
     estimatedCostUsd: round4(agyCost),
+    cacheSavedUsd: round4(agyCacheSaved),
+    avgMessagesPerSession:
+      agySessionIds.size > 0
+        ? Math.round((agyMessages / agySessionIds.size) * 10) / 10
+        : 0,
+    avgToolsPerSession:
+      agySessionIds.size > 0
+        ? Math.round((agyToolCalls / agySessionIds.size) * 10) / 10
+        : 0,
     thinkingMessages: agyThinkingMessages,
     channels: [...agyChannelMap.values()].sort(
       (a, b) => b.sessions - a.sessions
@@ -528,6 +546,7 @@ export function computeStatsOverview(
       cacheHitRate:
         inputTokens > 0 ? round4(Math.min(1, cacheReadTokens / inputTokens)) : 0,
       estimatedCostUsd: round4(estimatedCostUsd),
+      cacheSavedUsd: round4(cacheSavedUsd),
       totalDurationMs,
     },
     providers: [...providerMap.values()]

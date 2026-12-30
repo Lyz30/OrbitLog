@@ -35,9 +35,12 @@ export function AntigravityView({
       icon: Cpu,
     },
     {
-      label: "估算算力价值",
+      label: "估算算力与缓存省钱",
       value: fmtCost(stats.estimatedCostUsd),
-      sub: `深度思考消息 ${stats.thinkingMessages} 条 · 产物 ${stats.artifacts} 份`,
+      sub:
+        stats.cacheSavedUsd > 0
+          ? `Cache 省下 ${fmtCost(stats.cacheSavedUsd)} · 思考 ${stats.thinkingMessages} 条`
+          : `深度思考消息 ${stats.thinkingMessages} 条 · 产物 ${stats.artifacts} 份`,
       icon: Brain,
     },
     {
@@ -125,7 +128,7 @@ export function AntigravityView({
               <FileText size={15} style={{ color: "var(--accent)" }} />
               <span className="text-xs font-semibold">行为特征指标</span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="card-subtle p-2.5 text-center">
                 <div className="text-base font-bold code-font">
                   {stats.sessions > 0
@@ -138,20 +141,26 @@ export function AntigravityView({
               </div>
               <div className="card-subtle p-2.5 text-center">
                 <div className="text-base font-bold code-font">
-                  {stats.artifacts}
+                  {stats.avgMessagesPerSession}
                 </div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  沉淀 Artifacts
+                  单会话均消息
                 </div>
               </div>
               <div className="card-subtle p-2.5 text-center">
                 <div className="text-base font-bold code-font">
-                  {stats.sessions > 0
-                    ? (stats.toolCalls / stats.sessions).toFixed(1)
-                    : "0"}
+                  {stats.avgToolsPerSession}
                 </div>
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                   单会话工具调用
+                </div>
+              </div>
+              <div className="card-subtle p-2.5 text-center">
+                <div className="text-base font-bold code-font text-emerald-400">
+                  {fmtCost(stats.cacheSavedUsd)}
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  缓存省下费用
                 </div>
               </div>
             </div>

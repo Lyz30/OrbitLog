@@ -45,11 +45,11 @@ async function run() {
     const stats = computeStatsOverview(store, { mode: demo ? "demo" : "local" });
     console.log(`\n=== OrbitLog 统计总览 (${stats.mode}) ===`);
     console.log(`会话数: ${stats.totals.sessions} | 消息数: ${stats.totals.messages} | 工具调用: ${stats.totals.toolCalls}`);
-    console.log(`总 Token: ${formatNumber(stats.totals.totalTokens)} | 缓存命中率: ${(stats.totals.cacheHitRate * 100).toFixed(1)}% | 估算成本: $${stats.totals.estimatedCostUsd.toFixed(2)}`);
+    console.log(`总 Token: ${formatNumber(stats.totals.totalTokens)} | 缓存命中率: ${(stats.totals.cacheHitRate * 100).toFixed(1)}% | 估算成本: $${stats.totals.estimatedCostUsd.toFixed(2)} (Cache 省下 $${stats.totals.cacheSavedUsd.toFixed(2)})`);
     console.log(`\n--- Antigravity (反重力) 专项 ---`);
     const agy = stats.antigravity;
     console.log(`会话: ${agy.sessions} (根会话 ${agy.rootSessions} / 子代理 ${agy.subagentSessions}) | 工具调用: ${agy.toolCalls} | Artifacts: ${agy.artifacts}`);
-    console.log(`Token: ${formatNumber(agy.totalTokens)} | 缓存命中率: ${(agy.cacheHitRate * 100).toFixed(1)}% | 估算成本: $${agy.estimatedCostUsd.toFixed(2)}`);
+    console.log(`Token: ${formatNumber(agy.totalTokens)} | 缓存命中率: ${(agy.cacheHitRate * 100).toFixed(1)}% | 估算成本: $${agy.estimatedCostUsd.toFixed(2)} (Cache 省下 $${agy.cacheSavedUsd.toFixed(2)})`);
     if (agy.models.length) {
       console.log(`主力模型: ${agy.models.slice(0, 3).map((m) => `${m.model} (${formatNumber(m.totalTokens)})`).join(", ")}`);
     }

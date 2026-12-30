@@ -77,6 +77,9 @@ export function ReportPosterView({
   const cost = isAgy
     ? stats.antigravity.estimatedCostUsd
     : stats.totals.estimatedCostUsd;
+  const cacheSaved = isAgy
+    ? stats.antigravity.cacheSavedUsd
+    : stats.totals.cacheSavedUsd;
   const toolCalls = isAgy ? stats.antigravity.toolCalls : stats.totals.toolCalls;
   const cacheHit = isAgy
     ? stats.antigravity.cacheHitRate
@@ -156,7 +159,7 @@ export function ReportPosterView({
       { label: "累计 TOKEN 轨迹", val: fmtTokens(totalTokens), sub: `缓存命中 ${(cacheHit * 100).toFixed(1)}%` },
       { label: "对话与任务会话", val: String(sessions), sub: isAgy ? `子代理 ${stats.antigravity.subagentSessions} · 产物 ${stats.antigravity.artifacts}` : `活跃 ${stats.totals.activeDays} 天 · 连击 ${stats.totals.longestStreakDays} 天` },
       { label: "AGENT 工具调用", val: toolCalls.toLocaleString(), sub: `最爱工具：${topTool}` },
-      { label: "估算算力价值", val: fmtCost(cost), sub: `主力模型：${topModel}` },
+      { label: "估算算力价值", val: fmtCost(cost), sub: cacheSaved > 0 ? `Prompt Cache 省下 ${fmtCost(cacheSaved)}` : `主力模型：${topModel}` },
     ];
 
     const drawRoundRect = (x: number, y: number, w: number, h: number, r: number) => {
@@ -395,7 +398,10 @@ export function ReportPosterView({
               {
                 label: "估算算力价值",
                 val: fmtCost(cost),
-                sub: topModel,
+                sub:
+                  cacheSaved > 0
+                    ? `Cache 省下 ${fmtCost(cacheSaved)}`
+                    : topModel,
               },
             ].map((b) => (
               <div

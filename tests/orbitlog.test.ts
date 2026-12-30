@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { parseAntigravityTranscriptFile } from "../server/providers/antigravity.
 import { parseExportBuffer } from "../server/providers/chatgptExport.js";
 import { parseClaudeCodeFile } from "../server/providers/claudeCode.js";
 import { parseCodexFile } from "../server/providers/codex.js";
+import { parseCursorVscdb } from "../server/providers/cursor.js";
 import { ensureDemoSeeded } from "../server/providers/index.js";
 
 const tmpDirs: string[] = [];
@@ -96,6 +98,8 @@ describe("OrbitLog Parsers & Storage", () => {
       tools: 1,
     });
     expect(stats.antigravity.cacheHitRate).toBeCloseTo(9000 / 21000, 2);
+    expect(stats.antigravity.cacheSavedUsd).toBeGreaterThan(0);
+    expect(stats.totals.cacheSavedUsd).toBeGreaterThan(0);
 
     const hits = store.searchMessages({ query: "SQLite", isDemo: false });
     expect(hits.length).toBeGreaterThan(0);
@@ -281,5 +285,59 @@ describe("OrbitLog Parsers & Storage", () => {
     expect(md).toContain("---");
     expect(md).toContain("provider:");
     store.close();
+  });
+
+  it("parses Cursor state.vscdb (cursorDiskKV composerData + bubbleId)", () => {
+    const dir = makeTmpDir();
+    const vscdbPath = path.join(dir, "state.vscdb");
+    const db = new Database(vscdbPath);
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);");
+    db.prepare("INSERT INTO cursorDiskKV VALUES (?, ?)").run(
+      "composerData:cmp-42",
+      JSON.stringify({
+        name: "Refactor Auth Middleware",
+        createdAt: 1735400000000,
+        lastUpdatedAt: 1735400100000,
+        fullConversationHeadersOnly: [{ bubbleId: "b1" }, { bubbleId: "b2" }],
+      })
+    );
+    db.prepare("INSERT INTO cursorDiskKV VALUES (?, ?)").run(
+      "bubbleId:cmp-42:b1",
+      JSON.stringify({
+        bubbleId: "b1",
+        type: 1,
+        text: "Switch JWT verification to EdDSA",
+        createdAt: 1735400010000,
+      })
+    );
+    db.prepare("INSERT INTO cursorDiskKV VALUES (?, ?)").run(
+      "bubbleId:cmp-42:b2",
+      JSON.stringify({
+        bubbleId: "b2",
+        type: 2,
+        text: "Updated `auth.ts` to verify Ed25519 keys.",
+        modelInfo: { modelName: "claude-sonnet-4-6" },
+        tokenCount: { inputTokens: 3200, outputTokens: 480 },
+        toolFormerData: {
+          name: "edit_file",
+          rawArgs: "{\"path\":\"src/auth.ts\"}",
+          status: "completed",
+        },
+        createdAt: 1735400050000,
+      })
+    );
+    db.close();
+
+    const bundles = parseCursorVscdb(vscdbPath, {
+      scope: "global",
+      projectHint: "file:///D:/work/auth-service",
+    });
+    expect(bundles.length).toBe(1);
+    expect(bundles[0].session.provider).toBe("cursor");
+    expect(bundles[0].session.title).toBe("Refactor Auth Middleware");
+    expect(bundles[0].session.project).toBe("auth-service");
+    expect(bundles[0].session.toolCallCount).toBe(1);
+    expect(bundles[0].session.inputTokens).toBe(3200);
+    expect(bundles[0].session.outputTokens).toBe(480);
   });
 });

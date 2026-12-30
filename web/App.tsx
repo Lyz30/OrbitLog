@@ -19,6 +19,14 @@ import { ReportPosterView } from "./components/ReportPosterView";
 import { SessionsView } from "./components/SessionsView";
 
 type TabId = "overview" | "antigravity" | "sessions" | "poster" | "hub";
+type DateRangePreset = "all" | "7d" | "30d" | "90d";
+
+function presetToStartDate(preset: DateRangePreset): string | undefined {
+  if (preset === "all") return undefined;
+  const days = preset === "7d" ? 7 : preset === "30d" ? 30 : 90;
+  const dt = new Date(Date.now() - days * 86_400_000);
+  return dt.toISOString().slice(0, 10);
+}
 
 const ACCENTS = [
   { name: "星轨紫", hex: "#7c6af7" },
@@ -34,6 +42,7 @@ const ACCENTS = [
 export function App() {
   const [tab, setTab] = useState<TabId>("overview");
   const [mode, setMode] = useState<"local" | "demo">("local");
+  const [dateRange, setDateRange] = useState<DateRangePreset>("all");
   const [sessionFilterProvider, setSessionFilterProvider] = useState<
     ProviderId | "all"
   >("all");
@@ -70,16 +79,19 @@ export function App() {
     }, 3200);
   }, []);
 
-  const loadStats = useCallback(async (targetMode: "local" | "demo") => {
-    setLoading(true);
-    try {
-      const data = await api.stats(targetMode);
-      setStats(data);
-      return data;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadStats = useCallback(
+    async (targetMode: "local" | "demo", preset: DateRangePreset = "all") => {
+      setLoading(true);
+      try {
+        const data = await api.stats(targetMode, presetToStartDate(preset));
+        setStats(data);
+        return data;
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
 
   // Auto-detect whether local sessions exist; fall back cleanly to Demo Mode if empty
   useEffect(() => {
@@ -88,14 +100,19 @@ export function App() {
       .then((h) => {
         const initialMode = h.localSessions > 0 ? "local" : "demo";
         setMode(initialMode);
-        return loadStats(initialMode);
+        return loadStats(initialMode, "all");
       })
-      .catch(() => loadStats("demo"));
+      .catch(() => loadStats("demo", "all"));
   }, [loadStats]);
 
   const handleModeSwitch = (nextMode: "local" | "demo") => {
     setMode(nextMode);
-    loadStats(nextMode);
+    loadStats(nextMode, dateRange);
+  };
+
+  const handleRangeChange = (nextRange: DateRangePreset) => {
+    setDateRange(nextRange);
+    loadStats(mode, nextRange);
   };
 
   const handleQuickScan = async () => {
@@ -103,7 +120,7 @@ export function App() {
     try {
       const summary = await api.scan(false);
       setMode("local");
-      await loadStats("local");
+      await loadStats("local", dateRange);
       showToast(
         `本机扫描完成：共 ${summary.totalSessions} 会话（本次更新 ${summary.imported} 条）`
       );
@@ -244,7 +261,40 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {(tab === "overview" || tab === "antigravity" || tab === "poster") && (
+              <div
+                className="flex p-0.5 rounded-xl border"
+                style={{
+                  background: "var(--bg-subtle)",
+                  borderColor: "var(--border)",
+                }}
+              >
+                {(
+                  [
+                    ["all", "全部"],
+                    ["7d", "7天"],
+                    ["30d", "30天"],
+                    ["90d", "90天"],
+                  ] as Array<[DateRangePreset, string]>
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    onClick={() => handleRangeChange(key)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border-0"
+                    style={{
+                      background:
+                        dateRange === key ? "var(--bg-card)" : "transparent",
+                      color:
+                        dateRange === key ? "var(--text)" : "var(--text-muted)",
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div
               className="flex p-0.5 rounded-xl border"
               style={{
@@ -330,7 +380,7 @@ export function App() {
                 <ImportExportView
                   mode={mode}
                   accent={accent}
-                  onDataChanged={() => loadStats(mode)}
+                  onDataChanged={() => loadStats(mode, dateRange)}
                   onToast={showToast}
                 />
               )}

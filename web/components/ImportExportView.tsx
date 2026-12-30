@@ -140,7 +140,7 @@ export function ImportExportView({
           </div>
         </div>
         <p className="text-xs m-0" style={{ color: "var(--text-muted)" }}>
-          自动发现并增量解析本机的 <strong>Antigravity（原生 + T3 Code ACP）</strong>、<strong>Claude Code</strong> 与 <strong>OpenAI Codex</strong>，所有数据仅保存在本地 SQLite。
+          自动发现并增量解析本机的 <strong>Antigravity（原生 + T3 Code ACP）</strong>、<strong>Claude Code</strong>、<strong>OpenAI Codex</strong> 与 <strong>Cursor</strong>，所有数据仅保存在本地 SQLite。
         </p>
 
         <div className="flex flex-col gap-1.5">
@@ -268,6 +268,7 @@ export function ImportExportView({
               <option value="antigravity">仅 Antigravity (反重力)</option>
               <option value="claude_code">仅 Claude Code</option>
               <option value="codex">仅 OpenAI Codex</option>
+              <option value="cursor">仅 Cursor</option>
               <option value="chatgpt">仅 ChatGPT</option>
             </select>
           </div>

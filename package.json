@@ -1,6 +1,6 @@
 {
   "name": "orbitlog",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first AI Chat & Agent Archive, Analytics (with first-class Antigravity stats) & MCP Memory Hub",
   "license": "MIT",
   "type": "module",
@@ -16,6 +16,7 @@
     "build:web": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",
+    "desktop": "node scripts/launch-desktop.mjs",
     "mcp": "tsx server/mcp.ts",
     "mcp:dist": "node dist/server/mcp.js",
     "cli": "tsx server/cli.ts",

@@ -195,6 +195,7 @@ export interface StatsOverview {
     totalTokens: number;
     cacheHitRate: number;
     estimatedCostUsd: number;
+    cacheSavedUsd: number;
     totalDurationMs: number;
   };
   providers: ProviderBreakdown[];
@@ -222,6 +223,9 @@ export interface AntigravityStats {
   totalTokens: number;
   cacheHitRate: number;
   estimatedCostUsd: number;
+  cacheSavedUsd: number;
+  avgMessagesPerSession: number;
+  avgToolsPerSession: number;
   thinkingMessages: number;
   channels: Array<{
     channel: string;

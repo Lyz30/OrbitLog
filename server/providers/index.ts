@@ -11,6 +11,7 @@ import {
 } from "./antigravity.js";
 import { listClaudeCodeFiles, parseClaudeCodeFile } from "./claudeCode.js";
 import { listCodexFiles, parseCodexFile } from "./codex.js";
+import { listCursorDbs, parseCursorVscdb } from "./cursor.js";
 import { generateDemoBundles } from "./demo.js";
 
 export interface ScanOptions {
@@ -19,6 +20,7 @@ export interface ScanOptions {
     antigravity?: string[];
     claudeCode?: string[];
     codex?: string[];
+    cursor?: string[];
   };
 }
 
@@ -174,6 +176,56 @@ export function scanLocalSources(
       } catch (err) {
         status.errors.push(
           `${file}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+
+    totalImported += status.sessionsImported;
+    totalSkipped += status.sessionsSkipped;
+    sources.push(status);
+  }
+
+  // 4. Cursor
+  {
+    const discovered = listCursorDbs(opts.customPaths?.cursor ?? []);
+    const status: ScanSourceStatus = {
+      provider: "cursor",
+      label: PROVIDER_LABELS.cursor,
+      detectedPaths: discovered.roots,
+      filesScanned: discovered.dbs.length,
+      sessionsImported: 0,
+      sessionsSkipped: 0,
+      errors: [],
+    };
+
+    for (const item of discovered.dbs) {
+      if (
+        !opts.force &&
+        store.isFileUnchanged(item.dbPath, item.mtimeMs, item.sizeBytes)
+      ) {
+        status.sessionsSkipped++;
+        continue;
+      }
+      try {
+        const bundles = parseCursorVscdb(item.dbPath, {
+          scope: item.scope,
+          projectHint: item.projectHint,
+          fileMtimeMs: item.mtimeMs,
+        });
+        for (const bundle of bundles) {
+          store.upsertBundle(bundle);
+          status.sessionsImported++;
+        }
+        store.recordScannedFile(
+          item.dbPath,
+          "cursor",
+          item.mtimeMs,
+          item.sizeBytes,
+          bundles[0]?.session.id ?? `cursor:${item.scope}`
+        );
+      } catch (err) {
+        status.errors.push(
+          `${item.dbPath}: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
