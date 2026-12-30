@@ -2,7 +2,12 @@ import express from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExportRequest, ProviderId, SessionDetail } from "../shared/types.js";
+import {
+  ORBITLOG_VERSION,
+  type ExportRequest,
+  type ProviderId,
+  type SessionDetail,
+} from "../shared/types.js";
 import { computeStatsOverview } from "./analytics/stats.js";
 import { OrbitStore } from "./db/store.js";
 import { buildOfflineHtmlArchive } from "./export/html.js";
@@ -33,22 +38,45 @@ export function createApp(opts: { dbPath?: string; autoScan?: boolean } = {}) {
   app.use(express.json({ limit: "80mb" }));
 
   app.get("/api/health", (_req, res) => {
+    let dbSizeBytes = 0;
+    if (store.dbPath !== ":memory:" && fs.existsSync(store.dbPath)) {
+      try {
+        dbSizeBytes = fs.statSync(store.dbPath).size;
+      } catch {
+        dbSizeBytes = 0;
+      }
+    }
     res.json({
       ok: true,
-      version: "0.1.0",
+      version: ORBITLOG_VERSION,
       dbPath: store.dbPath,
+      dbSizeBytes,
       localSessions: store.countSessions(false),
       demoSessions: store.countSessions(true),
     });
   });
 
+  app.get("/api/tags", (req, res) => {
+    const isDemo = req.query.mode === "demo";
+    res.json({ tags: store.listTags(isDemo) });
+  });
+
   app.get("/api/stats", (req, res) => {
     const mode = req.query.mode === "demo" ? "demo" : "local";
+    const provider =
+      typeof req.query.provider === "string" && req.query.provider
+        ? (req.query.provider as ProviderId | "all")
+        : "all";
     const startDate =
       typeof req.query.startDate === "string" ? req.query.startDate : undefined;
     const endDate =
       typeof req.query.endDate === "string" ? req.query.endDate : undefined;
-    const stats = computeStatsOverview(store, { mode, startDate, endDate });
+    const stats = computeStatsOverview(store, {
+      mode,
+      provider,
+      startDate,
+      endDate,
+    });
     res.json(stats);
   });
 
@@ -70,6 +98,20 @@ export function createApp(opts: { dbPath?: string; autoScan?: boolean } = {}) {
       typeof req.query.search === "string" && req.query.search
         ? req.query.search
         : undefined;
+    const startDate =
+      typeof req.query.startDate === "string" && req.query.startDate
+        ? req.query.startDate
+        : undefined;
+    const endDate =
+      typeof req.query.endDate === "string" && req.query.endDate
+        ? req.query.endDate
+        : undefined;
+    const tag =
+      typeof req.query.tag === "string" && req.query.tag
+        ? req.query.tag
+        : undefined;
+    const starredOnly =
+      req.query.starred === "true" || req.query.starred === "1";
     const sortBy =
       req.query.sortBy === "total_tokens" ||
       req.query.sortBy === "message_count" ||
@@ -86,6 +128,10 @@ export function createApp(opts: { dbPath?: string; autoScan?: boolean } = {}) {
         model,
         project,
         search,
+        startDate,
+        endDate,
+        tag,
+        starredOnly,
         sortBy,
         limit,
         offset,
@@ -100,6 +146,27 @@ export function createApp(opts: { dbPath?: string; autoScan?: boolean } = {}) {
       return;
     }
     res.json(detail);
+  });
+
+  app.patch("/api/sessions/:id/annotation", (req, res) => {
+    const existing = store.db
+      .prepare("SELECT 1 FROM sessions WHERE id = ?")
+      .get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: "Session not found" });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      starred?: boolean;
+      tags?: string[];
+      note?: string;
+    };
+    const updated = store.setAnnotation(req.params.id, {
+      starred: typeof body.starred === "boolean" ? body.starred : undefined,
+      tags: Array.isArray(body.tags) ? body.tags : undefined,
+      note: typeof body.note === "string" ? body.note : undefined,
+    });
+    res.json(updated);
   });
 
   app.get("/api/search", (req, res) => {
@@ -155,6 +222,7 @@ export function createApp(opts: { dbPath?: string; autoScan?: boolean } = {}) {
         const list = store.listSessions({
           isDemo,
           provider: body.provider ?? "all",
+          starredOnly: Boolean(body.starredOnly),
           limit: 200,
         });
         sessionIds = list.items.map((i) => i.id);

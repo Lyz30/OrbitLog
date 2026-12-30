@@ -1,6 +1,10 @@
 import type { SessionDetail } from "../../shared/types.js";
 import { PROVIDER_LABELS } from "../analytics/pricing.js";
 
+function yamlEscape(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ");
+}
+
 export function buildMarkdownExport(
   details: SessionDetail[],
   opts: {
@@ -15,30 +19,36 @@ export function buildMarkdownExport(
 
   for (const d of details) {
     const s = d.session;
+    const allTags = [...new Set(["orbitlog", s.provider, ...(s.tags ?? [])])];
     const lines: string[] = [
       "---",
-      `id: "${s.id}"`,
-      `title: "${s.title.replace(/"/g, '\\"')}"`,
+      `id: "${yamlEscape(s.id)}"`,
+      `title: "${yamlEscape(s.title)}"`,
       `provider: "${s.provider}"`,
-      `provider_label: "${PROVIDER_LABELS[s.provider] ?? s.provider}"`,
-      `channel: "${s.subSource}"`,
-      `model: "${s.primaryModel ?? ""}"`,
-      `project: "${s.project ?? ""}"`,
+      `provider_label: "${yamlEscape(PROVIDER_LABELS[s.provider] ?? s.provider)}"`,
+      `channel: "${yamlEscape(s.subSource)}"`,
+      `model: "${yamlEscape(s.primaryModel ?? "")}"`,
+      `project: "${yamlEscape(s.project ?? "")}"`,
+      `starred: ${Boolean(s.starred)}`,
       `started_at: "${new Date(s.startedAt).toISOString()}"`,
       `ended_at: "${new Date(s.endedAt).toISOString()}"`,
       `total_tokens: ${s.totalTokens}`,
       `estimated_cost_usd: ${s.estimatedCostUsd}`,
+      `cache_saved_usd: ${d.cacheSavedUsd ?? 0}`,
       `tool_calls: ${s.toolCallCount}`,
       "tags:",
-      `  - orbitlog`,
-      `  - ${s.provider}`,
+      ...allTags.map((t) => `  - "${yamlEscape(t)}"`),
       "---",
       "",
-      `# ${s.title}`,
+      `# ${s.starred ? "★ " : ""}${s.title}`,
       "",
-      `> **平台**：${PROVIDER_LABELS[s.provider] ?? s.provider} (${s.subSource}) · **主模型**：\`${s.primaryModel ?? "unknown"}\` · **Token**：${s.totalTokens.toLocaleString()} · **估算成本**：$${s.estimatedCostUsd.toFixed(4)}`,
+      `> **平台**：${PROVIDER_LABELS[s.provider] ?? s.provider} (${s.subSource}) · **主模型**：\`${s.primaryModel ?? "unknown"}\` · **Token**：${s.totalTokens.toLocaleString()} · **估算成本**：$${s.estimatedCostUsd.toFixed(4)}${d.cacheSavedUsd > 0 ? `（Cache 省 $${d.cacheSavedUsd.toFixed(4)}）` : ""}`,
       "",
     ];
+
+    if (s.note && s.note.trim()) {
+      lines.push("## 个人备注", "", s.note.trim(), "");
+    }
 
     if (d.artifacts.length > 0) {
       lines.push("## 关联产物 (Artifacts)", "");

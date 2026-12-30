@@ -1,10 +1,13 @@
+export const ORBITLOG_VERSION = "0.4.0";
+
 export type ProviderId =
   | "antigravity"
   | "claude_code"
   | "codex"
+  | "cursor"
+  | "gemini"
   | "chatgpt"
-  | "claude_web"
-  | "cursor";
+  | "claude_web";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
 
@@ -90,7 +93,18 @@ export interface UnifiedSession {
   agentName: string | null;
   sourcePath: string | null;
   isDemo: boolean;
+  starred?: boolean;
+  tags?: string[];
+  note?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface SessionAnnotation {
+  sessionId: string;
+  starred: boolean;
+  tags: string[];
+  note: string;
+  updatedAt: number;
 }
 
 export interface ParsedSessionBundle {
@@ -104,6 +118,8 @@ export interface SessionDetail {
   messages: UnifiedMessage[];
   artifacts: UnifiedArtifact[];
   childSessions: UnifiedSession[];
+  parentSession: UnifiedSession | null;
+  cacheSavedUsd: number;
 }
 
 export interface SearchHit {
@@ -117,10 +133,30 @@ export interface SearchHit {
   snippet: string;
 }
 
+export interface UsageLedgerEntry {
+  id: string;
+  source: "cc_switch_rollup" | "cc_switch_log";
+  provider: ProviderId;
+  sessionId: string | null;
+  date: string; // YYYY-MM-DD (local)
+  hour: number | null; // 0..23 or null for daily rollups
+  model: string;
+  requestCount: number;
+  inputTokens: number; // inclusive total input (uncached + cacheRead)
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalTokens: number; // inputTokens + cacheWriteTokens + outputTokens
+  costUsd: number;
+  cacheSavedUsd: number;
+  isDemo: boolean;
+}
+
 export interface ProviderBreakdown {
   provider: ProviderId;
   label: string;
   sessions: number;
+  requests: number;
   messages: number;
   toolCalls: number;
   inputTokens: number;
@@ -145,6 +181,7 @@ export interface ModelBreakdown {
 export interface DailyActivity {
   date: string; // YYYY-MM-DD (local)
   sessions: number;
+  requests: number;
   messages: number;
   toolCalls: number;
   totalTokens: number;
@@ -153,6 +190,7 @@ export interface DailyActivity {
 
 export interface HourlyActivity {
   hour: number; // 0..23
+  requests: number;
   messages: number;
   sessions: number;
   totalTokens: number;
@@ -176,9 +214,11 @@ export interface ProjectStat {
 
 export interface StatsOverview {
   mode: "local" | "demo";
+  activeProvider: ProviderId | "all";
   dateRange: { start: string | null; end: string | null };
   totals: {
     sessions: number;
+    requests: number;
     messages: number;
     userMessages: number;
     assistantMessages: number;
@@ -197,13 +237,34 @@ export interface StatsOverview {
     estimatedCostUsd: number;
     cacheSavedUsd: number;
     totalDurationMs: number;
+    subagentSessions: number;
+    maxNestingDepth: number;
+    thinkingMessages: number;
+    ledgerSources: string[];
   };
   providers: ProviderBreakdown[];
   models: ModelBreakdown[];
   daily: DailyActivity[];
   hourly: HourlyActivity[];
+  toolCategories: Array<{
+    category: ToolCategory;
+    label: string;
+    count: number;
+  }>;
+  mcpServers: Array<{
+    server: string;
+    calls: number;
+    tools: number;
+  }>;
   topTools: ToolStat[];
   topProjects: ProjectStat[];
+  channels: Array<{
+    channel: string;
+    label: string;
+    sessions: number;
+    messages: number;
+    totalTokens: number;
+  }>;
   antigravity: AntigravityStats;
 }
 
@@ -251,7 +312,7 @@ export interface AntigravityStats {
 }
 
 export interface ScanSourceStatus {
-  provider: ProviderId;
+  provider: ProviderId | "cc_switch";
   label: string;
   detectedPaths: string[];
   filesScanned: number;
@@ -274,6 +335,7 @@ export interface ExportRequest {
   format: "html" | "markdown" | "json";
   sessionIds?: string[];
   provider?: ProviderId | "all";
+  starredOnly?: boolean;
   title?: string;
   theme?: string;
   includeThinking?: boolean;

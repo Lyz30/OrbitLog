@@ -48,6 +48,15 @@ export function parseClaudeCodeFile(
   if (records.length === 0) return null;
 
   let externalId = path.basename(filePath, ".jsonl");
+  for (const rec of records) {
+    if (rec && typeof rec === "object") {
+      const sid = (rec as Record<string, unknown>).sessionId;
+      if (typeof sid === "string" && sid.trim()) {
+        externalId = sid.trim();
+        break;
+      }
+    }
+  }
   let customTitle: string | null = null;
   let agentName: string | null = null;
   let cwd: string | null = null;

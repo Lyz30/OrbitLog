@@ -185,11 +185,34 @@ export function buildBundle(params: {
   metadata?: Record<string, unknown>;
 }): ParsedSessionBundle {
   const sessionId = `${params.provider}:${params.externalId}`;
-  const messages = params.messages.map((m, idx) => ({
-    ...m,
-    sessionId,
-    seq: idx,
-  }));
+  const seenMsgIds = new Set<string>();
+  const seenTcIds = new Set<string>();
+  const messages = params.messages.map((m, idx) => {
+    let mid = m.id || `${sessionId}:m:${idx}`;
+    if (seenMsgIds.has(mid)) {
+      mid = `${mid}_${idx}`;
+    }
+    seenMsgIds.add(mid);
+    return {
+      ...m,
+      id: mid,
+      sessionId,
+      seq: idx,
+      toolCalls: m.toolCalls.map((tc, tcIdx) => {
+        let tcId = tc.id || `${mid}:tc:${tcIdx}`;
+        if (seenTcIds.has(tcId)) {
+          tcId = `${tcId}_${idx}_${tcIdx}`;
+        }
+        seenTcIds.add(tcId);
+        return {
+          ...tc,
+          id: tcId,
+          sessionId,
+          messageId: mid,
+        };
+      }),
+    };
+  });
 
   const timestamps = messages
     .map((m) => m.timestamp)

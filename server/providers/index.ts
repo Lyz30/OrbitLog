@@ -9,6 +9,7 @@ import {
   listAntigravityFiles,
   parseAntigravityTranscriptFile,
 } from "./antigravity.js";
+import { listCcSwitchDbs, parseCcSwitchDb } from "./ccSwitch.js";
 import { listClaudeCodeFiles, parseClaudeCodeFile } from "./claudeCode.js";
 import { listCodexFiles, parseCodexFile } from "./codex.js";
 import { listCursorDbs, parseCursorVscdb } from "./cursor.js";
@@ -21,6 +22,7 @@ export interface ScanOptions {
     claudeCode?: string[];
     codex?: string[];
     cursor?: string[];
+    ccSwitch?: string[];
   };
 }
 
@@ -235,6 +237,65 @@ export function scanLocalSources(
     sources.push(status);
   }
 
+  // 5. CC Switch Historical Usage Ledger (Read-only SQLite sync for pruned logs & full-year rollups)
+  {
+    const discovered = listCcSwitchDbs(opts.customPaths?.ccSwitch ?? []);
+    const status: ScanSourceStatus = {
+      provider: "cc_switch",
+      label: "CC Switch 历史用量账本",
+      detectedPaths: discovered.roots,
+      filesScanned: discovered.dbs.length,
+      sessionsImported: 0,
+      sessionsSkipped: 0,
+      errors: [],
+    };
+
+    if (discovered.dbs.length > 0) {
+      let anyChanged = Boolean(opts.force);
+      for (const item of discovered.dbs) {
+        if (
+          !store.isFileUnchanged(
+            item.dbPath,
+            item.fingerprintMtime,
+            item.fingerprintSize
+          )
+        ) {
+          anyChanged = true;
+          break;
+        }
+      }
+
+      if (!anyChanged) {
+        status.sessionsSkipped = discovered.dbs.length;
+      } else {
+        const allEntries = [];
+        for (const item of discovered.dbs) {
+          try {
+            const parsed = parseCcSwitchDb(item.dbPath);
+            allEntries.push(...parsed);
+            store.recordScannedFile(
+              item.dbPath,
+              "cc_switch",
+              item.fingerprintMtime,
+              item.fingerprintSize,
+              `cc_switch:${parsed.length}`
+            );
+          } catch (err) {
+            status.errors.push(
+              `${item.dbPath}: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+        store.replaceLedgerByPrefix("cc_switch_", allEntries, false);
+        status.sessionsImported = allEntries.length;
+      }
+    }
+
+    totalImported += status.sessionsImported;
+    totalSkipped += status.sessionsSkipped;
+    sources.push(status);
+  }
+
   const finishedAt = Date.now();
   return {
     startedAt,
@@ -249,7 +310,15 @@ export function scanLocalSources(
 
 export function ensureDemoSeeded(store: OrbitStore): number {
   const existing = store.countSessions(true);
-  if (existing > 0) return existing;
+  const hasLatestDemo = Boolean(
+    store.db
+      .prepare("SELECT 1 FROM sessions WHERE id = ? AND is_demo = 1")
+      .get("cursor:demo-cursor-007")
+  );
+  if (existing > 0 && hasLatestDemo) return existing;
+  if (existing > 0) {
+    store.clearDemoData();
+  }
   const bundles = generateDemoBundles();
   for (const b of bundles) {
     store.upsertBundle(b);

@@ -109,6 +109,60 @@ body,
     monospace;
 }
 
+.search-mark {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 6px 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.md-table th,
+.md-table td {
+  padding: 7px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-table th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+@keyframes pulseRing {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.msg-spotlight {
+  outline: 2px solid var(--accent);
+  animation: pulseRing 1.3s ease-out 2;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;

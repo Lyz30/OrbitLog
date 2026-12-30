@@ -467,9 +467,126 @@ export function generateDemoBundles(): ParsedSessionBundle[] {
     );
   }
 
+  // 6. Cursor Composer session (with GFM table & tool calls)
+  {
+    const extId = "demo-cursor-007";
+    const sid = `cursor:${extId}`;
+    const t0 = now - 1 * day - 6 * hour;
+    bundles.push(
+      buildBundle({
+        provider: "cursor",
+        externalId: extId,
+        subSource: "composer_kv",
+        title: "Cursor Composer：为多租户报表接口增加只读缓存与对比表",
+        project: "nebula-gateway",
+        messages: [
+          {
+            id: `${sid}:m:0`,
+            sessionId: sid,
+            seq: 0,
+            role: "user",
+            timestamp: t0,
+            model: null,
+            content:
+              "帮我对比一下报表接口用 Redis 缓存与本地 LRU 缓存的权衡，并把查询入口改成可配置的缓存策略。",
+            thinking: null,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            status: "done",
+            errorText: null,
+            toolCalls: [],
+          },
+          {
+            id: `${sid}:m:1`,
+            sessionId: sid,
+            seq: 1,
+            role: "assistant",
+            timestamp: t0 + 42_000,
+            model: "claude-sonnet-4-6",
+            content:
+              "已更新 `src/cache/reportCache.ts`，以下为两种策略的核心对比：\n\n| 维度 | 进程内 LRU | Redis 集群缓存 |\n| --- | --- | --- |\n| P99 延迟 | < 0.3ms | 1.5 ~ 3.2ms |\n| 多实例一致性 | 需依赖短 TTL (30s) | 强一致，支持主动失效 |\n| 内存开销 | 每实例 64MB 上限 | 集中管理，易监控 |\n\n- [x] 新增 `ReportCacheStrategy` 配置开关\n- [x] 补齐缓存穿透防击穿 singleflight 逻辑\n- [ ] 压测环境灰度观察 24 小时",
+            thinking:
+              "报表接口读多写少，采用本地 15s L1 + Redis 5m L2 二级缓存可以在延迟与一致性间取得最优平衡。",
+            inputTokens: 28_400,
+            cacheReadTokens: 18_200,
+            cacheWriteTokens: 0,
+            outputTokens: 1_960,
+            thinkingTokens: 480,
+            status: "done",
+            errorText: null,
+            toolCalls: [
+              makeCall(sid, `${sid}:m:1`, 0, "read_file", '{"path":"src/cache/reportCache.ts"}', t0 + 10_000),
+              makeCall(sid, `${sid}:m:1`, 1, "edit_file", '{"path":"src/cache/reportCache.ts"}', t0 + 28_000),
+            ],
+          },
+        ],
+        isDemo: true,
+      })
+    );
+  }
+
+  // 7. Claude Web Export session
+  {
+    const extId = "demo-claude-web-008";
+    const sid = `claude_web:${extId}`;
+    const t0 = now - 6 * day - 3 * hour;
+    bundles.push(
+      buildBundle({
+        provider: "claude_web",
+        externalId: extId,
+        subSource: "export_json",
+        title: "架构评审：本地优先 AI 记忆库的数据安全边界",
+        project: null,
+        messages: [
+          {
+            id: `${sid}:m:0`,
+            sessionId: sid,
+            seq: 0,
+            role: "user",
+            timestamp: t0,
+            model: null,
+            content: "如果给本地 AI 归档工具开放只读 MCP Server，有哪些安全边界必须守住？",
+            thinking: null,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            status: "done",
+            errorText: null,
+            toolCalls: [],
+          },
+          {
+            id: `${sid}:m:1`,
+            sessionId: sid,
+            seq: 1,
+            role: "assistant",
+            timestamp: t0 + 24_000,
+            model: "claude-web",
+            content:
+              "建议重点守住四条底线：\n1. **严格只读工具集**：MCP 不暴露删除、写文件或任意 SQL 工具；\n2. **仅监听回环地址**：HTTP 服务默认绑定 `127.0.0.1`，不对外网暴露；\n3. **输出严格转义**：导出离线 HTML 时对标题、工具参数、正文做完整 HTML 实体转义防止 XSS；\n4. **单条响应截断**：`read_session` 对单条消息和总条数做安全上限，防止超长日志撑爆上下文窗口。",
+            thinking: null,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            status: "done",
+            errorText: null,
+            toolCalls: [],
+          },
+        ],
+        isDemo: true,
+      })
+    );
+  }
+
   // Generate 28 historical sessions across the past 60 days for rich heatmap & trend charts
   const templates: Array<{
-    provider: "antigravity" | "claude_code" | "codex" | "chatgpt";
+    provider: "antigravity" | "claude_code" | "codex" | "chatgpt" | "cursor";
     subSource: string;
     model: string;
     project: string | null;
@@ -533,6 +650,17 @@ export function generateDemoBundles(): ParsedSessionBundle[] {
       inTok: 27_500,
       cacheTok: 15_000,
       outTok: 1_950,
+    },
+    {
+      provider: "cursor",
+      subSource: "composer_kv",
+      model: "claude-sonnet-4-6",
+      project: "orbitlog-studio",
+      title: "Cursor：重构前端图表交互提示与键盘快捷键",
+      tools: ["read_file", "edit_file"],
+      inTok: 24_600,
+      cacheTok: 14_800,
+      outTok: 1_820,
     },
     {
       provider: "chatgpt",

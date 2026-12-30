@@ -5,7 +5,7 @@
 **把你的 AI 对话与反重力（Antigravity）轨迹留在本地。**  
 **Local-first AI Chat & Agent Archive, Analytics (with First-Class Antigravity Stats) & MCP Memory Hub.**
 
-[![Version](https://img.shields.io/badge/version-v0.2.0-7c6af7?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-v0.4.0-7c6af7?style=flat-square)](package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](LICENSE)
 [![Node](https://img.shields.io/badge/Node-%3E%3D20-3b82f6?style=flat-square)](package.json)
 [![MCP Ready](https://img.shields.io/badge/MCP-Stdio%20Server-f59e0b?style=flat-square)](server/mcp.ts)
@@ -23,7 +23,25 @@
 
 ---
 
-## v0.2.0 新增亮点
+## v0.4.0 新增亮点
+
+- **CC Switch 全年历史账本只读同步**：自动发现本机 `~/.cc-switch/cc-switch.db`（兼容 SQLite WAL 实时写入与 `input_token_semantics` 语义归一化），按 `session_id` 与实时日志文件精确去重，完整补齐被清理的历史 Token、请求数与费用。
+- **全平台统一用量看板 + 53 周年度热力图**：所有平台（Claude Code、OpenAI Codex / GPT、Antigravity、Cursor、Gemini、ChatGPT、Claude Web）平级并列在顶部平台切换栏，一屏查看总成本、总请求数、真实消耗 Tokens、缓存命中率、53 周年度热力图及 Agent 工具 / MCP 排行。
+- **`¥ CNY / $ USD` 一键切换**：顶栏与海报支持人民币/美元实时切换；海报支持按「全部平台」或任意单一平台生成高清长图。
+
+---
+
+## v0.3.0 亮点
+
+- **`Ctrl+K / ⌘K` 全局命令面板 & 搜索定位直达**：任意页面一键唤起全局记忆检索，选择命中片段直接定位到对应会话的**原消息并高亮关键词**。
+- **收藏星标、自定义标签与个人备注**：在独立 SQLite 表中持久保存收藏、标签与复盘备注（重新全量扫描不丢失），支持按星标/标签筛选、仅导出星标会话及 MCP 过滤。
+- **交互式可视化与点击钻取**：趋势折线支持 **Token / 费用 / 会话**三指标切换与实时悬停明细；点击看板中的平台、模型或项目条形图一键钻取对应会话。
+- **Markdown 精读增强与离线 HTML 安全加固**：新增 **GFM 表格、任务清单、超长代码块自动折叠**；离线 HTML 归档完整修复 XSS 转义、代码块换行并支持代码块一键复制。
+- **数据准确性与稳定性修复**：修复 Cursor `tool_calls` 外键一致性、Claude Code `sessionId` 对齐、Codex / Web 估算模型榜单 Token 归因、中文短语会话检索，以及桌面启动器端口复用防冲突；海报支持**一键复制图片到剪贴板**。
+
+---
+
+## v0.2.0 亮点
 
 - **Cursor 本地解析器**：只读扫描本机 Cursor `state.vscdb`（兼容新版 `cursorDiskKV` 与旧版 `ItemTable`），补齐四大主力 Coding Agent 大一统。
 - **Prompt Cache 省钱统计**：精确规范各平台 `input_tokens` 与 `cache_read_tokens` 语义，透明计算缓存命中率与 **Prompt Cache 累计节省金额**（同步展示在看板、反重力中心与年报海报）。
@@ -83,6 +101,10 @@ npm run cli -- stats
 
 # 使用演示数据预览统计
 npm run cli -- stats --demo
+
+# 在本地归档中全文检索关键词
+npm run cli -- search 令牌桶
+npm run cli -- search 令牌桶 --demo
 
 # 导出离线 HTML 或 Markdown 归档
 npm run cli -- export --out ./exports/archive.html

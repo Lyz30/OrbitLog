@@ -22,6 +22,7 @@ export function listCodexFiles(customPaths: string[] = []): {
 } {
   const candidates = [
     path.join(os.homedir(), ".codex", "sessions"),
+    path.join(os.homedir(), ".codex", "archived_sessions"),
     ...customPaths,
   ];
   const roots: string[] = [];
@@ -72,12 +73,15 @@ export function parseCodexFile(
   let cliVersion: string | null = null;
   let totalDurationMs = 0;
 
-  // Track highest cumulative token totals reported by Codex
+  // Track highest cumulative token totals reported by Codex & exact API request count
   let maxInput = 0;
   let maxCacheRead = 0;
   let maxCacheWrite = 0;
   let maxOutput = 0;
   let maxReasoning = 0;
+  let tokenUsageRecords = 0;
+  let tokenCountEvents = 0;
+  let prevTotalSig = "";
 
   const messages: UnifiedMessage[] = [];
   const pendingToolCalls: UnifiedToolCall[] = [];
@@ -149,6 +153,7 @@ export function parseCodexFile(
     }
 
     if (type === "token_usage_record") {
+      tokenUsageRecords++;
       if (typeof payload.model === "string" && payload.model) {
         currentModel = payload.model;
       }
@@ -250,6 +255,11 @@ export function parseCodexFile(
       if (pType === "token_count") {
         const info = (payload.info ?? {}) as Record<string, unknown>;
         const total = (info.total_token_usage ?? {}) as Record<string, unknown>;
+        const sig = `${total.input_tokens ?? 0}:${total.output_tokens ?? 0}`;
+        if (sig !== "0:0" && sig !== prevTotalSig) {
+          tokenCountEvents++;
+          prevTotalSig = sig;
+        }
         maxInput = Math.max(maxInput, Number(total.input_tokens ?? 0) || 0);
         maxCacheRead = Math.max(
           maxCacheRead,
@@ -354,6 +364,12 @@ export function parseCodexFile(
     metadata: {
       cliVersion,
       metaSessionId,
+      requestCount:
+        tokenUsageRecords > 0
+          ? tokenUsageRecords
+          : tokenCountEvents > 0
+            ? tokenCountEvents
+            : undefined,
     },
   });
 }

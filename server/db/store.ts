@@ -5,12 +5,53 @@ import type {
   ParsedSessionBundle,
   ProviderId,
   SearchHit,
+  SessionAnnotation,
   SessionDetail,
   UnifiedArtifact,
   UnifiedMessage,
   UnifiedSession,
   UnifiedToolCall,
+  UsageLedgerEntry,
 } from "../../shared/types.js";
+import { estimateCacheSavedUsd } from "../analytics/pricing.js";
+
+export function parseLocalDateStart(dateStr: string): number | null {
+  const m = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    return new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      0,
+      0,
+      0,
+      0
+    ).getTime();
+  }
+  const ts = Date.parse(dateStr);
+  return Number.isNaN(ts) ? null : ts;
+}
+
+export function parseLocalDateEnd(dateStr: string): number | null {
+  const m = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    return new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      23,
+      59,
+      59,
+      999
+    ).getTime();
+  }
+  const ts = Date.parse(dateStr);
+  return Number.isNaN(ts) ? null : ts + 86_400_000;
+}
+
+function containsCjk(text: string): boolean {
+  return /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(text);
+}
 
 export interface SessionListQuery {
   provider?: ProviderId | "all";
@@ -19,6 +60,8 @@ export interface SessionListQuery {
   search?: string;
   startDate?: string;
   endDate?: string;
+  starredOnly?: boolean;
+  tag?: string;
   isDemo?: boolean;
   sortBy?: "ended_at" | "total_tokens" | "message_count" | "tool_call_count";
   limit?: number;
@@ -38,6 +81,7 @@ export class OrbitStore {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("synchronous = NORMAL");
     this.db.pragma("foreign_keys = ON");
+    this.db.pragma("busy_timeout = 5000");
     this.initSchema();
   }
 
@@ -124,6 +168,7 @@ export class OrbitStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_tool_calls_session ON tool_calls(session_id);
+      CREATE INDEX IF NOT EXISTS idx_tool_calls_message ON tool_calls(message_id);
       CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
 
       CREATE TABLE IF NOT EXISTS artifacts (
@@ -138,6 +183,38 @@ export class OrbitStore {
 
       CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
 
+      CREATE TABLE IF NOT EXISTS session_annotations (
+        session_id TEXT PRIMARY KEY,
+        starred INTEGER NOT NULL DEFAULT 0,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        note TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_annotations_starred ON session_annotations(starred);
+
+      CREATE TABLE IF NOT EXISTS usage_ledger (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        session_id TEXT,
+        date TEXT NOT NULL,
+        hour INTEGER,
+        model TEXT NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        cache_saved_usd REAL NOT NULL DEFAULT 0,
+        is_demo INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ledger_demo_prov_date ON usage_ledger(is_demo, provider, date);
+      CREATE INDEX IF NOT EXISTS idx_ledger_source ON usage_ledger(source);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
         message_id UNINDEXED,
         session_id UNINDEXED,
@@ -148,7 +225,29 @@ export class OrbitStore {
         thinking,
         tokenize = 'unicode61 remove_diacritics 2'
       );
+
+      CREATE TABLE IF NOT EXISTS message_fts_map (
+        session_id TEXT NOT NULL,
+        fts_rowid INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fts_map_session ON message_fts_map(session_id);
     `);
+
+    // One-time backfill of fts rowid index for existing databases (eliminates O(N) FTS5 scans on upsert)
+    const mapRow = this.db
+      .prepare("SELECT COUNT(*) as c FROM message_fts_map")
+      .get() as { c: number };
+    if (mapRow.c === 0) {
+      const ftsRow = this.db
+        .prepare("SELECT COUNT(*) as c FROM messages_fts")
+        .get() as { c: number };
+      if (ftsRow.c > 0) {
+        this.db.exec(
+          "INSERT INTO message_fts_map (session_id, fts_rowid) SELECT session_id, rowid FROM messages_fts"
+        );
+      }
+    }
   }
 
   public isFileUnchanged(sourcePath: string, mtimeMs: number, sizeBytes: number): boolean {
@@ -163,7 +262,7 @@ export class OrbitStore {
 
   public recordScannedFile(
     sourcePath: string,
-    provider: ProviderId,
+    provider: ProviderId | "cc_switch",
     mtimeMs: number,
     sizeBytes: number,
     sessionId: string
@@ -185,8 +284,20 @@ export class OrbitStore {
     const tx = this.db.transaction((b: ParsedSessionBundle) => {
       const s = b.session;
 
-      // Clear old FTS + child rows for this session
-      this.db.prepare("DELETE FROM messages_fts WHERE session_id = ?").run(s.id);
+      // Clear old FTS + child rows for this session via indexed rowid lookup (O(log N))
+      const oldFtsRows = this.db
+        .prepare("SELECT fts_rowid FROM message_fts_map WHERE session_id = ?")
+        .all(s.id) as Array<{ fts_rowid: number }>;
+      if (oldFtsRows.length > 0) {
+        const delFts = this.db.prepare("DELETE FROM messages_fts WHERE rowid = ?");
+        for (const r of oldFtsRows) delFts.run(r.fts_rowid);
+        this.db
+          .prepare("DELETE FROM message_fts_map WHERE session_id = ?")
+          .run(s.id);
+      }
+      this.db.prepare("DELETE FROM tool_calls WHERE session_id = ?").run(s.id);
+      this.db.prepare("DELETE FROM messages WHERE session_id = ?").run(s.id);
+      this.db.prepare("DELETE FROM artifacts WHERE session_id = ?").run(s.id);
       this.db.prepare("DELETE FROM sessions WHERE id = ?").run(s.id);
 
       this.db
@@ -267,6 +378,9 @@ export class OrbitStore {
           message_id, session_id, provider, is_demo, title, content, thinking
         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
       );
+      const insertFtsMap = this.db.prepare(
+        `INSERT INTO message_fts_map (session_id, fts_rowid) VALUES (?, ?)`
+      );
 
       for (const m of b.messages) {
         insertMsg.run(
@@ -288,7 +402,7 @@ export class OrbitStore {
         );
 
         if (m.content || m.thinking || m.seq === 0) {
-          insertFts.run(
+          const info = insertFts.run(
             m.id,
             s.id,
             s.provider,
@@ -297,6 +411,7 @@ export class OrbitStore {
             m.content.slice(0, 20000),
             (m.thinking ?? "").slice(0, 10000)
           );
+          insertFtsMap.run(s.id, Number(info.lastInsertRowid));
         }
 
         for (const tc of m.toolCalls) {
@@ -335,18 +450,88 @@ export class OrbitStore {
     tx(bundle);
   }
 
+  public replaceLedgerByPrefix(
+    sourcePrefix: string,
+    entries: UsageLedgerEntry[],
+    isDemo = false
+  ): void {
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare("DELETE FROM usage_ledger WHERE source LIKE ? AND is_demo = ?")
+        .run(`${sourcePrefix}%`, isDemo ? 1 : 0);
+
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO usage_ledger (
+          id, source, provider, session_id, date, hour, model,
+          request_count, input_tokens, cache_read_tokens, cache_write_tokens,
+          output_tokens, total_tokens, cost_usd, cache_saved_usd, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const e of entries) {
+        stmt.run(
+          e.id,
+          e.source,
+          e.provider,
+          e.sessionId,
+          e.date,
+          e.hour,
+          e.model,
+          e.requestCount,
+          e.inputTokens,
+          e.cacheReadTokens,
+          e.cacheWriteTokens,
+          e.outputTokens,
+          e.totalTokens,
+          e.costUsd,
+          e.cacheSavedUsd,
+          isDemo ? 1 : 0
+        );
+      }
+    });
+    tx();
+  }
+
   public clearDemoData(): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare("DELETE FROM messages_fts WHERE is_demo = 1").run();
+      const ftsRows = this.db
+        .prepare(
+          `SELECT m.fts_rowid FROM message_fts_map m
+           JOIN sessions s ON s.id = m.session_id
+           WHERE s.is_demo = 1`
+        )
+        .all() as Array<{ fts_rowid: number }>;
+      const del = this.db.prepare("DELETE FROM messages_fts WHERE rowid = ?");
+      for (const r of ftsRows) del.run(r.fts_rowid);
+      this.db
+        .prepare(
+          "DELETE FROM message_fts_map WHERE session_id IN (SELECT id FROM sessions WHERE is_demo = 1)"
+        )
+        .run();
       this.db.prepare("DELETE FROM sessions WHERE is_demo = 1").run();
+      this.db.prepare("DELETE FROM usage_ledger WHERE is_demo = 1").run();
     });
     tx();
   }
 
   public clearLocalData(): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare("DELETE FROM messages_fts WHERE is_demo = 0").run();
+      const ftsRows = this.db
+        .prepare(
+          `SELECT m.fts_rowid FROM message_fts_map m
+           JOIN sessions s ON s.id = m.session_id
+           WHERE s.is_demo = 0`
+        )
+        .all() as Array<{ fts_rowid: number }>;
+      const del = this.db.prepare("DELETE FROM messages_fts WHERE rowid = ?");
+      for (const r of ftsRows) del.run(r.fts_rowid);
+      this.db
+        .prepare(
+          "DELETE FROM message_fts_map WHERE session_id IN (SELECT id FROM sessions WHERE is_demo = 0)"
+        )
+        .run();
       this.db.prepare("DELETE FROM sessions WHERE is_demo = 0").run();
+      this.db.prepare("DELETE FROM usage_ledger WHERE is_demo = 0").run();
       this.db.prepare("DELETE FROM scan_files").run();
     });
     tx();
@@ -359,73 +544,212 @@ export class OrbitStore {
     return row.c;
   }
 
+  public getAnnotation(sessionId: string): SessionAnnotation {
+    const row = this.db
+      .prepare(
+        "SELECT session_id, starred, tags_json, note, updated_at FROM session_annotations WHERE session_id = ?"
+      )
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) {
+      return {
+        sessionId,
+        starred: false,
+        tags: [],
+        note: "",
+        updatedAt: 0,
+      };
+    }
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row.tags_json ?? "[]"));
+      if (Array.isArray(parsed)) {
+        tags = parsed.map((t) => String(t).trim()).filter(Boolean);
+      }
+    } catch {
+      tags = [];
+    }
+    return {
+      sessionId: String(row.session_id),
+      starred: Number(row.starred ?? 0) === 1,
+      tags,
+      note: String(row.note ?? ""),
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  public setAnnotation(
+    sessionId: string,
+    patch: { starred?: boolean; tags?: string[]; note?: string }
+  ): SessionAnnotation {
+    const current = this.getAnnotation(sessionId);
+    const nextStarred =
+      typeof patch.starred === "boolean" ? patch.starred : current.starred;
+    const nextTags = Array.isArray(patch.tags)
+      ? [
+          ...new Set(
+            patch.tags
+              .map((t) => String(t).trim().slice(0, 32))
+              .filter(Boolean)
+          ),
+        ].slice(0, 12)
+      : current.tags;
+    const nextNote =
+      typeof patch.note === "string" ? patch.note.slice(0, 2000) : current.note;
+    const updatedAt = Date.now();
+
+    this.db
+      .prepare(
+        `INSERT INTO session_annotations (session_id, starred, tags_json, note, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           starred = excluded.starred,
+           tags_json = excluded.tags_json,
+           note = excluded.note,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        sessionId,
+        nextStarred ? 1 : 0,
+        JSON.stringify(nextTags),
+        nextNote,
+        updatedAt
+      );
+
+    return {
+      sessionId,
+      starred: nextStarred,
+      tags: nextTags,
+      note: nextNote,
+      updatedAt,
+    };
+  }
+
+  public listTags(isDemo: boolean): Array<{ tag: string; count: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT a.tags_json
+         FROM session_annotations a
+         JOIN sessions s ON s.id = a.session_id
+         WHERE s.is_demo = ? AND a.tags_json != '[]'`
+      )
+      .all(isDemo ? 1 : 0) as Array<{ tags_json: string }>;
+
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      try {
+        const arr = JSON.parse(r.tags_json);
+        if (Array.isArray(arr)) {
+          for (const raw of arr) {
+            const t = String(raw).trim();
+            if (t) counts.set(t, (counts.get(t) ?? 0) + 1);
+          }
+        }
+      } catch {
+        // ignore malformed
+      }
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }
+
   public listSessions(query: SessionListQuery = {}): {
     total: number;
     items: UnifiedSession[];
   } {
-    const conditions: string[] = ["is_demo = ?"];
+    const conditions: string[] = ["s.is_demo = ?"];
     const params: unknown[] = [query.isDemo ? 1 : 0];
 
     if (query.provider && query.provider !== "all") {
-      conditions.push("provider = ?");
+      conditions.push("s.provider = ?");
       params.push(query.provider);
     }
     if (query.model) {
-      conditions.push("(primary_model = ? OR models_json LIKE ?)");
+      conditions.push("(s.primary_model = ? OR s.models_json LIKE ?)");
       params.push(query.model, `%${query.model}%`);
     }
     if (query.project) {
-      conditions.push("project LIKE ?");
+      conditions.push("s.project LIKE ?");
       params.push(`%${query.project}%`);
     }
+    if (query.starredOnly) {
+      conditions.push("COALESCE(a.starred, 0) = 1");
+    }
+    if (query.tag && query.tag.trim()) {
+      conditions.push("COALESCE(a.tags_json, '[]') LIKE ?");
+      params.push(`%"${query.tag.trim()}"%`);
+    }
     if (query.startDate) {
-      const ts = Date.parse(query.startDate);
-      if (!Number.isNaN(ts)) {
-        conditions.push("ended_at >= ?");
+      const ts = parseLocalDateStart(query.startDate);
+      if (ts !== null) {
+        conditions.push("s.ended_at >= ?");
         params.push(ts);
       }
     }
     if (query.endDate) {
-      const ts = Date.parse(query.endDate);
-      if (!Number.isNaN(ts)) {
-        conditions.push("started_at <= ?");
-        params.push(ts + 86_400_000);
+      const ts = parseLocalDateEnd(query.endDate);
+      if (ts !== null) {
+        conditions.push("s.started_at <= ?");
+        params.push(ts);
       }
     }
     if (query.search && query.search.trim()) {
       const term = query.search.trim();
-      const ftsSafe = buildFtsQuery(term);
+      const likeTerm = `%${term}%`;
+      const ftsSafe = containsCjk(term) ? null : buildFtsQuery(term);
       if (ftsSafe) {
         conditions.push(
-          "(title LIKE ? OR project LIKE ? OR id IN (SELECT DISTINCT session_id FROM messages_fts WHERE messages_fts MATCH ? AND is_demo = ?))"
+          `(s.title LIKE ? OR s.project LIKE ? OR COALESCE(a.tags_json, '') LIKE ? OR COALESCE(a.note, '') LIKE ? OR s.id IN (SELECT DISTINCT session_id FROM messages_fts WHERE messages_fts MATCH ? AND is_demo = ?))`
         );
-        params.push(`%${term}%`, `%${term}%`, ftsSafe, query.isDemo ? 1 : 0);
+        params.push(
+          likeTerm,
+          likeTerm,
+          likeTerm,
+          likeTerm,
+          ftsSafe,
+          query.isDemo ? 1 : 0
+        );
       } else {
-        conditions.push("(title LIKE ? OR project LIKE ?)");
-        params.push(`%${term}%`, `%${term}%`);
+        conditions.push(
+          `(s.title LIKE ? OR s.project LIKE ? OR COALESCE(a.tags_json, '') LIKE ? OR COALESCE(a.note, '') LIKE ? OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND (m.content LIKE ? OR m.thinking LIKE ?)))`
+        );
+        params.push(
+          likeTerm,
+          likeTerm,
+          likeTerm,
+          likeTerm,
+          likeTerm,
+          likeTerm
+        );
       }
     }
 
     const where = conditions.join(" AND ");
+    const baseFrom = `FROM sessions s LEFT JOIN session_annotations a ON a.session_id = s.id`;
+
     const totalRow = this.db
-      .prepare(`SELECT COUNT(*) as c FROM sessions WHERE ${where}`)
+      .prepare(`SELECT COUNT(*) as c ${baseFrom} WHERE ${where}`)
       .get(...params) as { c: number };
 
     const sortCol =
       query.sortBy === "total_tokens"
-        ? "total_tokens DESC"
+        ? "s.total_tokens DESC"
         : query.sortBy === "message_count"
-          ? "message_count DESC"
+          ? "s.message_count DESC"
           : query.sortBy === "tool_call_count"
-            ? "tool_call_count DESC"
-            : "ended_at DESC";
+            ? "s.tool_call_count DESC"
+            : "s.ended_at DESC";
 
     const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
     const offset = Math.max(query.offset ?? 0, 0);
 
     const rows = this.db
       .prepare(
-        `SELECT * FROM sessions WHERE ${where} ORDER BY ${sortCol} LIMIT ? OFFSET ?`
+        `SELECT s.*, COALESCE(a.starred, 0) AS starred, COALESCE(a.tags_json, '[]') AS tags_json, COALESCE(a.note, '') AS note
+         ${baseFrom}
+         WHERE ${where}
+         ORDER BY ${sortCol}
+         LIMIT ? OFFSET ?`
       )
       .all(...params, limit, offset) as Record<string, unknown>[];
 
@@ -437,7 +761,12 @@ export class OrbitStore {
 
   public getSessionDetail(sessionId: string): SessionDetail | null {
     const row = this.db
-      .prepare("SELECT * FROM sessions WHERE id = ?")
+      .prepare(
+        `SELECT s.*, COALESCE(a.starred, 0) AS starred, COALESCE(a.tags_json, '[]') AS tags_json, COALESCE(a.note, '') AS note
+         FROM sessions s
+         LEFT JOIN session_annotations a ON a.session_id = s.id
+         WHERE s.id = ?`
+      )
       .get(sessionId) as Record<string, unknown> | undefined;
     if (!row) return null;
 
@@ -489,6 +818,20 @@ export class OrbitStore {
       toolCalls: toolsByMsg.get(String(m.id)) ?? [],
     }));
 
+    let msgSaved = 0;
+    for (const m of messages) {
+      if (m.cacheReadTokens > 0) {
+        msgSaved += estimateCacheSavedUsd(
+          m.model ?? session.primaryModel,
+          m.cacheReadTokens
+        );
+      }
+    }
+    const cacheSavedUsd =
+      msgSaved > 0
+        ? Math.round(msgSaved * 10000) / 10000
+        : estimateCacheSavedUsd(session.primaryModel, session.cacheReadTokens);
+
     const artRows = this.db
       .prepare(
         "SELECT * FROM artifacts WHERE session_id = ? ORDER BY updated_at DESC"
@@ -506,15 +849,42 @@ export class OrbitStore {
 
     const childRows = this.db
       .prepare(
-        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY started_at ASC"
+        `SELECT s.*, COALESCE(a.starred, 0) AS starred, COALESCE(a.tags_json, '[]') AS tags_json, COALESCE(a.note, '') AS note
+         FROM sessions s
+         LEFT JOIN session_annotations a ON a.session_id = s.id
+         WHERE (s.parent_session_id = ? OR s.parent_session_id = ?) AND s.is_demo = ?
+         ORDER BY s.started_at ASC`
       )
-      .all(session.externalId) as Record<string, unknown>[];
+      .all(session.externalId, session.id, session.isDemo ? 1 : 0) as Record<
+      string,
+      unknown
+    >[];
+
+    let parentSession: UnifiedSession | null = null;
+    if (session.parentSessionId) {
+      const parentRow = this.db
+        .prepare(
+          `SELECT s.*, COALESCE(a.starred, 0) AS starred, COALESCE(a.tags_json, '[]') AS tags_json, COALESCE(a.note, '') AS note
+           FROM sessions s
+           LEFT JOIN session_annotations a ON a.session_id = s.id
+           WHERE (s.external_id = ? OR s.id = ?) AND s.is_demo = ?
+           LIMIT 1`
+        )
+        .get(
+          session.parentSessionId,
+          session.parentSessionId,
+          session.isDemo ? 1 : 0
+        ) as Record<string, unknown> | undefined;
+      if (parentRow) parentSession = rowToSession(parentRow);
+    }
 
     return {
       session,
       messages,
       artifacts,
       childSessions: childRows.map(rowToSession),
+      parentSession,
+      cacheSavedUsd,
     };
   }
 
@@ -527,7 +897,7 @@ export class OrbitStore {
     const q = opts.query.trim();
     if (!q) return [];
     const limit = Math.min(Math.max(opts.limit ?? 30, 1), 100);
-    const ftsQuery = buildFtsQuery(q);
+    const ftsQuery = containsCjk(q) ? null : buildFtsQuery(q);
 
     if (ftsQuery) {
       try {
@@ -547,7 +917,8 @@ export class OrbitStore {
                m.model,
                m.role,
                m.timestamp,
-               snippet(messages_fts, 5, '【', '】', '…', 24) as snippet_body
+               snippet(messages_fts, 5, '【', '】', '…', 24) as snippet_body,
+               snippet(messages_fts, 6, '【', '】', '…', 24) as snippet_thinking
              FROM messages_fts f
              JOIN messages m ON m.id = f.message_id
              JOIN sessions s ON s.id = f.session_id
@@ -558,26 +929,36 @@ export class OrbitStore {
           .all(...params) as Record<string, unknown>[];
 
         if (rows.length > 0) {
-          return rows.map((r) => ({
-            messageId: String(r.message_id),
-            sessionId: String(r.session_id),
-            sessionTitle: String(r.session_title),
-            provider: String(r.provider) as ProviderId,
-            model: r.model ? String(r.model) : null,
-            role: String(r.role) as SearchHit["role"],
-            timestamp: Number(r.timestamp),
-            snippet: String(r.snippet_body ?? ""),
-          }));
+          return rows.map((r) => {
+            const bodySnip = String(r.snippet_body ?? "");
+            const thinkSnip = String(r.snippet_thinking ?? "");
+            const snippet = bodySnip.includes("【")
+              ? bodySnip
+              : thinkSnip.includes("【")
+                ? `[思考] ${thinkSnip}`
+                : bodySnip || thinkSnip;
+            return {
+              messageId: String(r.message_id),
+              sessionId: String(r.session_id),
+              sessionTitle: String(r.session_title),
+              provider: String(r.provider) as ProviderId,
+              model: r.model ? String(r.model) : null,
+              role: String(r.role) as SearchHit["role"],
+              timestamp: Number(r.timestamp),
+              snippet,
+            };
+          });
         }
       } catch {
         // Fallback to LIKE below for CJK substrings or special chars
       }
     }
 
-    // Substring fallback (crucial for CJK phrases like "反重力")
+    // Substring fallback (crucial for CJK phrases like "反重力" / "令牌桶" & thinking matches)
     const providerClause =
       opts.provider && opts.provider !== "all" ? "AND s.provider = ?" : "";
-    const params: unknown[] = [`%${q}%`, `%${q}%`, opts.isDemo ? 1 : 0];
+    const likeQ = `%${q}%`;
+    const params: unknown[] = [likeQ, likeQ, likeQ, opts.isDemo ? 1 : 0];
     if (opts.provider && opts.provider !== "all") params.push(opts.provider);
     params.push(limit);
 
@@ -591,25 +972,38 @@ export class OrbitStore {
            m.model,
            m.role,
            m.timestamp,
-           m.content
+           m.content,
+           m.thinking
          FROM messages m
          JOIN sessions s ON s.id = m.session_id
-         WHERE (m.content LIKE ? OR s.title LIKE ?) AND s.is_demo = ? ${providerClause}
+         WHERE (m.content LIKE ? OR m.thinking LIKE ? OR (m.seq = 0 AND s.title LIKE ?)) AND s.is_demo = ? ${providerClause}
          ORDER BY m.timestamp DESC
          LIMIT ?`
       )
       .all(...params) as Record<string, unknown>[];
 
-    return rows.map((r) => ({
-      messageId: String(r.message_id),
-      sessionId: String(r.session_id),
-      sessionTitle: String(r.session_title),
-      provider: String(r.provider) as ProviderId,
-      model: r.model ? String(r.model) : null,
-      role: String(r.role) as SearchHit["role"],
-      timestamp: Number(r.timestamp),
-      snippet: makeSnippet(String(r.content ?? ""), q),
-    }));
+    return rows.map((r) => {
+      const content = String(r.content ?? "");
+      const thinking = String(r.thinking ?? "");
+      const inContent = content.toLowerCase().includes(q.toLowerCase());
+      const inThinking =
+        !inContent && thinking.toLowerCase().includes(q.toLowerCase());
+      const snippet = inContent
+        ? makeSnippet(content, q)
+        : inThinking
+          ? `[思考] ${makeSnippet(thinking, q)}`
+          : `[标题命中] ${makeSnippet(content || thinking, q)}`;
+      return {
+        messageId: String(r.message_id),
+        sessionId: String(r.session_id),
+        sessionTitle: String(r.session_title),
+        provider: String(r.provider) as ProviderId,
+        model: r.model ? String(r.model) : null,
+        role: String(r.role) as SearchHit["role"],
+        timestamp: Number(r.timestamp),
+        snippet,
+      };
+    });
   }
 
   public close(): void {
@@ -629,6 +1023,15 @@ export function rowToSession(row: Record<string, unknown>): UnifiedSession {
     metadata = JSON.parse(String(row.metadata_json ?? "{}"));
   } catch {
     metadata = {};
+  }
+  let tags: string[] = [];
+  try {
+    const parsedTags = JSON.parse(String(row.tags_json ?? "[]"));
+    if (Array.isArray(parsedTags)) {
+      tags = parsedTags.map((t) => String(t).trim()).filter(Boolean);
+    }
+  } catch {
+    tags = [];
   }
   return {
     id: String(row.id),
@@ -661,6 +1064,9 @@ export function rowToSession(row: Record<string, unknown>): UnifiedSession {
     agentName: row.agent_name ? String(row.agent_name) : null,
     sourcePath: row.source_path ? String(row.source_path) : null,
     isDemo: Number(row.is_demo ?? 0) === 1,
+    starred: Number(row.starred ?? 0) === 1,
+    tags,
+    note: row.note ? String(row.note) : "",
     metadata,
   };
 }

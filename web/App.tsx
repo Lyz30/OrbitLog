@@ -7,56 +7,71 @@ import {
   Moon,
   Orbit,
   RefreshCw,
-  Sparkles,
+  Search,
   Sun,
 } from "lucide-react";
-import type { ProviderId, StatsOverview } from "../shared/types";
-import { api } from "./api";
-import { AntigravityView } from "./components/AntigravityView";
+import {
+  ORBITLOG_VERSION,
+  type ProviderId,
+  type SearchHit,
+  type StatsOverview,
+} from "../shared/types";
+import { api, type CurrencyMode, toLocalDateString } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
 import { DashboardView } from "./components/DashboardView";
 import { ImportExportView } from "./components/ImportExportView";
 import { ReportPosterView } from "./components/ReportPosterView";
-import { SessionsView } from "./components/SessionsView";
+import { type SessionDrilldown, SessionsView } from "./components/SessionsView";
 
-type TabId = "overview" | "antigravity" | "sessions" | "poster" | "hub";
-type DateRangePreset = "all" | "7d" | "30d" | "90d";
+type TabId = "overview" | "sessions" | "poster" | "hub";
+type DateRangePreset = "all" | "7d" | "30d" | "90d" | "1y";
 
 function presetToStartDate(preset: DateRangePreset): string | undefined {
   if (preset === "all") return undefined;
-  const days = preset === "7d" ? 7 : preset === "30d" ? 30 : 90;
+  const days =
+    preset === "7d" ? 7 : preset === "30d" ? 30 : preset === "90d" ? 90 : 365;
   const dt = new Date(Date.now() - days * 86_400_000);
-  return dt.toISOString().slice(0, 10);
+  return toLocalDateString(dt);
 }
 
 const ACCENTS = [
+  { name: "晴空蓝", hex: "#38bdf8" },
   { name: "星轨紫", hex: "#7c6af7" },
   { name: "反重力青", hex: "#14b8a6" },
-  { name: "晴空蓝", hex: "#3b82f6" },
+  { name: "经典蓝", hex: "#3b82f6" },
   { name: "绯樱粉", hex: "#ec4899" },
   { name: "琥珀橙", hex: "#f59e0b" },
   { name: "松林绿", hex: "#10b981" },
   { name: "赤霞红", hex: "#ef4444" },
-  { name: "靛蓝灰", hex: "#6366f1" },
 ];
 
 export function App() {
   const [tab, setTab] = useState<TabId>("overview");
   const [mode, setMode] = useState<"local" | "demo">("local");
   const [dateRange, setDateRange] = useState<DateRangePreset>("all");
-  const [sessionFilterProvider, setSessionFilterProvider] = useState<
+  const [dashboardProvider, setDashboardProvider] = useState<
     ProviderId | "all"
   >("all");
+  const [drilldown, setDrilldown] = useState<SessionDrilldown | null>(null);
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [currency, setCurrency] = useState<CurrencyMode>(() =>
+    (localStorage.getItem("orbitlog_currency") as CurrencyMode) || "CNY"
+  );
   const [themeMode, setThemeMode] = useState<"dark" | "light">(() =>
     (localStorage.getItem("orbitlog_theme") as "dark" | "light") || "dark"
   );
   const [accent, setAccent] = useState<string>(
     () => localStorage.getItem("orbitlog_accent") || ACCENTS[0].hex
   );
+
+  useEffect(() => {
+    localStorage.setItem("orbitlog_currency", currency);
+  }, [currency]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -72,6 +87,18 @@ export function App() {
     localStorage.setItem("orbitlog_accent", accent);
   }, [accent]);
 
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
@@ -80,10 +107,17 @@ export function App() {
   }, []);
 
   const loadStats = useCallback(
-    async (targetMode: "local" | "demo", preset: DateRangePreset = "all") => {
+    async (
+      targetMode: "local" | "demo",
+      preset: DateRangePreset = "all",
+      provider: ProviderId | "all" = "all"
+    ) => {
       setLoading(true);
       try {
-        const data = await api.stats(targetMode, presetToStartDate(preset));
+        const data = await api.stats(targetMode, {
+          provider,
+          startDate: presetToStartDate(preset),
+        });
         setStats(data);
         return data;
       } finally {
@@ -93,26 +127,46 @@ export function App() {
     []
   );
 
-  // Auto-detect whether local sessions exist; fall back cleanly to Demo Mode if empty
+  // Auto-detect whether local sessions or ledger data exist; fall back cleanly to Demo Mode if empty
   useEffect(() => {
     api
       .health()
       .then((h) => {
         const initialMode = h.localSessions > 0 ? "local" : "demo";
         setMode(initialMode);
-        return loadStats(initialMode, "all");
+        return loadStats(initialMode, "all", "all");
       })
-      .catch(() => loadStats("demo", "all"));
+      .catch(() => loadStats("demo", "all", "all"));
   }, [loadStats]);
 
   const handleModeSwitch = (nextMode: "local" | "demo") => {
     setMode(nextMode);
-    loadStats(nextMode, dateRange);
+    setDashboardProvider("all");
+    loadStats(nextMode, dateRange, "all");
   };
 
   const handleRangeChange = (nextRange: DateRangePreset) => {
     setDateRange(nextRange);
-    loadStats(mode, nextRange);
+    loadStats(mode, nextRange, dashboardProvider);
+  };
+
+  const handleProviderChange = (nextProv: ProviderId | "all") => {
+    setDashboardProvider(nextProv);
+    loadStats(mode, dateRange, nextProv);
+  };
+
+  const openSessionsWith = (partial: Omit<SessionDrilldown, "nonce">) => {
+    setDrilldown({ ...partial, nonce: Date.now() });
+    setTab("sessions");
+  };
+
+  const handleJumpHit = (hit: SearchHit, searchQuery: string) => {
+    openSessionsWith({
+      provider: "all",
+      search: searchQuery,
+      focusSessionId: hit.sessionId,
+      focusMessageId: hit.messageId,
+    });
   };
 
   const handleQuickScan = async () => {
@@ -120,9 +174,9 @@ export function App() {
     try {
       const summary = await api.scan(false);
       setMode("local");
-      await loadStats("local", dateRange);
+      await loadStats("local", dateRange, dashboardProvider);
       showToast(
-        `本机扫描完成：共 ${summary.totalSessions} 会话（本次更新 ${summary.imported} 条）`
+        `本机扫描完成：共 ${summary.totalSessions} 条完整会话（本次更新 ${summary.imported} 项）`
       );
     } catch (err) {
       showToast(`扫描出错：${err instanceof Error ? err.message : String(err)}`);
@@ -131,13 +185,18 @@ export function App() {
     }
   };
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ComponentType<{ size?: number }> }> = [
-    { id: "overview", label: "总览看板", icon: LayoutDashboard },
-    { id: "antigravity", label: "反重力统计", icon: Sparkles },
+  const navItems: Array<{
+    id: TabId;
+    label: string;
+    icon: React.ComponentType<{ size?: number }>;
+  }> = [
+    { id: "overview", label: "用量看板", icon: LayoutDashboard },
     { id: "sessions", label: "会话与检索", icon: MessageSquareText },
     { id: "poster", label: "年度报告海报", icon: ImageIcon },
     { id: "hub", label: "数据与 MCP", icon: Database },
   ];
+
+  const activeStartDate = presetToStartDate(dateRange);
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -159,14 +218,23 @@ export function App() {
               <Orbit size={20} />
             </div>
             <div>
-              <div className="font-extrabold text-sm tracking-tight leading-none">
+              <div className="font-extrabold text-sm tracking-tight leading-none flex items-center gap-1.5">
                 OrbitLog
+                <span
+                  className="text-[10px] font-semibold code-font px-1.5 py-0.5 rounded"
+                  style={{
+                    background: "var(--bg-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  v{ORBITLOG_VERSION}
+                </span>
               </div>
               <div
                 className="text-[11px] mt-1"
                 style={{ color: "var(--text-muted)" }}
               >
-                AI 记忆与反重力归档
+                全平台 AI 用量与对话归档
               </div>
             </div>
           </div>
@@ -188,30 +256,22 @@ export function App() {
                 >
                   <Icon size={16} />
                   <span>{item.label}</span>
-                  {item.id === "antigravity" && stats && (
-                    <span
-                      className="ml-auto text-[10px] code-font px-1.5 py-0.5 rounded-full"
-                      style={{
-                        background: "var(--bg-subtle)",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {stats.antigravity.sessions}
-                    </span>
-                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        {/* Theme & 8 Accent Colors (Moect-inspired personal touch) */}
+        {/* Theme & 8 Accent Colors */}
         <div
           className="pt-4 border-t flex flex-col gap-3"
           style={{ borderColor: "var(--border)" }}
         >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: "var(--text-muted)" }}
+            >
               主题色
             </span>
             <button
@@ -246,55 +306,106 @@ export function App() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Topbar */}
         <header
-          className="h-14 shrink-0 px-6 border-b flex items-center justify-between gap-4"
+          className="h-14 shrink-0 px-6 border-b flex items-center justify-between gap-3"
           style={{
             background: "var(--bg-elevated)",
             borderColor: "var(--border)",
           }}
         >
-          <div className="flex items-center gap-3">
-            <h1 className="text-sm font-bold m-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="text-sm font-bold m-0 truncate">
               {navItems.find((n) => n.id === tab)?.label}
             </h1>
             {mode === "demo" && (
-              <span className="badge-accent">虚构演示数据模式</span>
+              <span className="badge-accent shrink-0">虚构演示数据模式</span>
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {(tab === "overview" || tab === "antigravity" || tab === "poster") && (
-              <div
-                className="flex p-0.5 rounded-xl border"
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Quick Ctrl+K Search trigger */}
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="btn-ghost py-1.5 px-2.5 text-xs"
+              title="全局快速检索 (Ctrl+K / ⌘K)"
+            >
+              <Search size={13} style={{ color: "var(--accent)" }} />
+              <span
+                className="hidden sm:inline"
+                style={{ color: "var(--text-muted)" }}
+              >
+                检索记忆…
+              </span>
+              <kbd
+                className="text-[10px] code-font px-1 rounded ml-1"
                 style={{
-                  background: "var(--bg-subtle)",
-                  borderColor: "var(--border)",
+                  background: "var(--bg-card)",
+                  color: "var(--text-muted)",
+                  border: "1px solid var(--border)",
                 }}
               >
-                {(
-                  [
-                    ["all", "全部"],
-                    ["7d", "7天"],
-                    ["30d", "30天"],
-                    ["90d", "90天"],
-                  ] as Array<[DateRangePreset, string]>
-                ).map(([key, lbl]) => (
-                  <button
-                    key={key}
-                    onClick={() => handleRangeChange(key)}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border-0"
-                    style={{
-                      background:
-                        dateRange === key ? "var(--bg-card)" : "transparent",
-                      color:
-                        dateRange === key ? "var(--text)" : "var(--text-muted)",
-                    }}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            )}
+                ⌘K
+              </kbd>
+            </button>
 
+            {/* Currency toggle ¥ / $ */}
+            <div
+              className="flex p-0.5 rounded-xl border"
+              style={{
+                background: "var(--bg-subtle)",
+                borderColor: "var(--border)",
+              }}
+              title="切换展示币种"
+            >
+              {(["CNY", "USD"] as CurrencyMode[]).map((cur) => (
+                <button
+                  key={cur}
+                  onClick={() => setCurrency(cur)}
+                  className="px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border-0 code-font"
+                  style={{
+                    background:
+                      currency === cur ? "var(--bg-card)" : "transparent",
+                    color: currency === cur ? "var(--text)" : "var(--text-muted)",
+                  }}
+                >
+                  {cur === "CNY" ? "¥" : "$"}
+                </button>
+              ))}
+            </div>
+
+            {/* Date range presets */}
+            <div
+              className="flex p-0.5 rounded-xl border"
+              style={{
+                background: "var(--bg-subtle)",
+                borderColor: "var(--border)",
+              }}
+            >
+              {(
+                [
+                  ["all", "全部"],
+                  ["7d", "7天"],
+                  ["30d", "30天"],
+                  ["90d", "90天"],
+                  ["1y", "1年"],
+                ] as Array<[DateRangePreset, string]>
+              ).map(([key, lbl]) => (
+                <button
+                  key={key}
+                  onClick={() => handleRangeChange(key)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border-0"
+                  style={{
+                    background:
+                      dateRange === key ? "var(--bg-card)" : "transparent",
+                    color:
+                      dateRange === key ? "var(--text)" : "var(--text-muted)",
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {/* Local / Demo switch */}
             <div
               className="flex p-0.5 rounded-xl border"
               style={{
@@ -349,38 +460,38 @@ export function App() {
               {tab === "overview" && (
                 <DashboardView
                   stats={stats}
-                  onJumpAntigravity={() => setTab("antigravity")}
-                  onJumpSessions={() => {
-                    setSessionFilterProvider("all");
-                    setTab("sessions");
-                  }}
-                />
-              )}
-              {tab === "antigravity" && (
-                <AntigravityView
-                  stats={stats.antigravity}
-                  onOpenAgySessions={() => {
-                    setSessionFilterProvider("antigravity");
-                    setTab("sessions");
-                  }}
+                  activeProvider={dashboardProvider}
+                  currency={currency}
+                  onSelectProvider={handleProviderChange}
+                  onDrilldown={(filter) => openSessionsWith(filter)}
                 />
               )}
               {tab === "sessions" && (
                 <SessionsView
                   mode={mode}
                   accent={accent}
-                  initialProvider={sessionFilterProvider}
+                  currency={currency}
+                  drilldown={drilldown}
+                  startDate={activeStartDate}
                   onToast={showToast}
                 />
               )}
               {tab === "poster" && (
-                <ReportPosterView stats={stats} onToast={showToast} />
+                <ReportPosterView
+                  stats={stats}
+                  mode={mode}
+                  startDate={activeStartDate}
+                  currency={currency}
+                  onToast={showToast}
+                />
               )}
               {tab === "hub" && (
                 <ImportExportView
                   mode={mode}
                   accent={accent}
-                  onDataChanged={() => loadStats(mode, dateRange)}
+                  onDataChanged={() =>
+                    loadStats(mode, dateRange, dashboardProvider)
+                  }
                   onToast={showToast}
                 />
               )}
@@ -388,6 +499,22 @@ export function App() {
           ) : null}
         </main>
       </div>
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        mode={mode}
+        themeMode={themeMode}
+        onClose={() => setPaletteOpen(false)}
+        onJumpHit={handleJumpHit}
+        onNavigate={(nextTab) => setTab(nextTab)}
+        onOpenStarred={() => openSessionsWith({ starredOnly: true })}
+        onToggleTheme={() =>
+          setThemeMode((m) => (m === "dark" ? "light" : "dark"))
+        }
+        onToggleMode={() => handleModeSwitch(mode === "demo" ? "local" : "demo")}
+        onQuickScan={handleQuickScan}
+      />
 
       {/* Toast */}
       {toast && (

@@ -237,17 +237,20 @@ export function parseCursorVscdb(
               : null;
 
           const tokenCount = (b.tokenCount ?? {}) as Record<string, unknown>;
-          const inputTokens = Number(tokenCount.inputTokens ?? 0) || 0;
+          const rawInputTokens = Number(tokenCount.inputTokens ?? 0) || 0;
+          const cacheReadTokens = Number(tokenCount.cacheReadTokens ?? 0) || 0;
+          const inputTokens = Math.max(rawInputTokens, cacheReadTokens);
           const outputTokens = Number(tokenCount.outputTokens ?? 0) || 0;
 
+          const msgId = `${sessionId}:m:${String(b.bubbleId ?? seq)}`;
           const toolCalls: UnifiedToolCall[] = [];
           const toolFormer = b.toolFormerData as Record<string, unknown> | undefined;
           if (toolFormer && typeof toolFormer.name === "string") {
             const { category, mcpServer } = classifyTool(toolFormer.name);
             toolCalls.push({
-              id: `${sessionId}:tc:${seq}:0`,
+              id: `${msgId}:tc:0`,
               sessionId,
-              messageId: `${sessionId}:m:${seq}`,
+              messageId: msgId,
               name: toolFormer.name,
               category,
               mcpServer,
@@ -260,7 +263,7 @@ export function parseCursorVscdb(
           if (!text && !thinking && toolCalls.length === 0) continue;
 
           messages.push({
-            id: `${sessionId}:m:${String(b.bubbleId ?? seq)}`,
+            id: msgId,
             sessionId,
             seq: seq++,
             role,
@@ -269,7 +272,7 @@ export function parseCursorVscdb(
             content: text,
             thinking: thinking && thinking.trim() ? thinking.trim() : null,
             inputTokens,
-            cacheReadTokens: 0,
+            cacheReadTokens,
             cacheWriteTokens: 0,
             outputTokens,
             thinkingTokens: 0,

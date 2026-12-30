@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import path from "node:path";
 import { z } from "zod";
-import type { ProviderId } from "../shared/types.js";
+import { ORBITLOG_VERSION, type ProviderId } from "../shared/types.js";
 import { computeStatsOverview } from "./analytics/stats.js";
 import { OrbitStore } from "./db/store.js";
 import { ensureDemoSeeded, scanLocalSources } from "./providers/index.js";
@@ -22,7 +22,7 @@ async function main() {
 
   const server = new McpServer({
     name: "orbitlog",
-    version: "0.1.0",
+    version: ORBITLOG_VERSION,
   });
 
   server.tool(
@@ -32,7 +32,9 @@ async function main() {
       refresh: z
         .boolean()
         .optional()
-        .describe("If true, incrementally scan local Antigravity / Claude Code / Codex logs first."),
+        .describe(
+          "If true, incrementally scan local Antigravity / Claude Code / Codex / Cursor logs first."
+        ),
     },
     async ({ refresh }) => {
       const scan = refresh ? scanLocalSources(store) : null;
@@ -65,7 +67,7 @@ async function main() {
     {
       query: z.string().min(1).describe("Keywords or phrase to search."),
       provider: z
-        .enum(["all", "antigravity", "claude_code", "codex", "chatgpt", "claude_web", "cursor"])
+        .enum(["all", "antigravity", "claude_code", "codex", "cursor", "gemini", "chatgpt", "claude_web"])
         .optional()
         .default("all"),
       mode: z.enum(["auto", "local", "demo"]).optional().default("auto"),
@@ -93,20 +95,36 @@ async function main() {
 
   server.tool(
     "list_sessions",
-    "List archived AI sessions with filtering by provider, model, project, or date.",
+    "List archived AI sessions with filtering by provider, model, project, tag, starred status, or date.",
     {
       provider: z
-        .enum(["all", "antigravity", "claude_code", "codex", "chatgpt", "claude_web", "cursor"])
+        .enum(["all", "antigravity", "claude_code", "codex", "cursor", "gemini", "chatgpt", "claude_web"])
         .optional()
         .default("all"),
       model: z.string().optional(),
       project: z.string().optional(),
       search: z.string().optional(),
+      tag: z.string().optional(),
+      starredOnly: z.boolean().optional().default(false),
+      startDate: z.string().optional().describe("YYYY-MM-DD"),
+      endDate: z.string().optional().describe("YYYY-MM-DD"),
       mode: z.enum(["auto", "local", "demo"]).optional().default("auto"),
       limit: z.number().int().min(1).max(100).optional().default(20),
       offset: z.number().int().min(0).optional().default(0),
     },
-    async ({ provider, model, project, search, mode, limit, offset }) => {
+    async ({
+      provider,
+      model,
+      project,
+      search,
+      tag,
+      starredOnly,
+      startDate,
+      endDate,
+      mode,
+      limit,
+      offset,
+    }) => {
       const useDemo =
         mode === "demo" || (mode === "auto" && store.countSessions(false) === 0);
       const res = store.listSessions({
@@ -114,6 +132,10 @@ async function main() {
         model,
         project,
         search,
+        tag,
+        starredOnly,
+        startDate,
+        endDate,
         isDemo: useDemo,
         limit,
         offset,
@@ -133,6 +155,8 @@ async function main() {
                   title: s.title,
                   project: s.project,
                   primaryModel: s.primaryModel,
+                  starred: Boolean(s.starred),
+                  tags: s.tags ?? [],
                   endedAt: new Date(s.endedAt).toISOString(),
                   messages: s.messageCount,
                   toolCalls: s.toolCallCount,
@@ -167,6 +191,14 @@ async function main() {
       }
       const trimmed = {
         session: detail.session,
+        cacheSavedUsd: detail.cacheSavedUsd,
+        parentSession: detail.parentSession
+          ? {
+              id: detail.parentSession.id,
+              title: detail.parentSession.title,
+              provider: detail.parentSession.provider,
+            }
+          : null,
         artifacts: detail.artifacts,
         childSessions: detail.childSessions.map((c) => ({
           id: c.id,
@@ -197,24 +229,34 @@ async function main() {
 
   server.tool(
     "get_analytics",
-    "Get aggregated analytics across all AI providers or dedicated Antigravity statistics.",
+    "Get aggregated analytics across all AI providers or filtered to a specific provider.",
     {
+      provider: z
+        .enum(["all", "antigravity", "claude_code", "codex", "cursor", "gemini", "chatgpt", "claude_web"])
+        .optional()
+        .default("all"),
       scope: z.enum(["all", "antigravity"]).optional().default("all"),
       mode: z.enum(["auto", "local", "demo"]).optional().default("auto"),
       startDate: z.string().optional().describe("YYYY-MM-DD"),
       endDate: z.string().optional().describe("YYYY-MM-DD"),
     },
-    async ({ scope, mode, startDate, endDate }) => {
+    async ({ provider, scope, mode, startDate, endDate }) => {
       const useDemo =
         mode === "demo" || (mode === "auto" && store.countSessions(false) === 0);
+      const effectiveProvider =
+        provider !== "all"
+          ? (provider as ProviderId)
+          : scope === "antigravity"
+            ? "antigravity"
+            : "all";
       const stats = computeStatsOverview(store, {
         mode: useDemo ? "demo" : "local",
+        provider: effectiveProvider,
         startDate,
         endDate,
       });
-      const result = scope === "antigravity" ? stats.antigravity : stats;
       return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(stats, null, 2) }],
       };
     }
   );

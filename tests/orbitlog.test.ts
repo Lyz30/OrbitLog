@@ -8,6 +8,7 @@ import { OrbitStore } from "../server/db/store.js";
 import { buildOfflineHtmlArchive } from "../server/export/html.js";
 import { buildMarkdownExport } from "../server/export/markdown.js";
 import { parseAntigravityTranscriptFile } from "../server/providers/antigravity.js";
+import { parseCcSwitchDb } from "../server/providers/ccSwitch.js";
 import { parseExportBuffer } from "../server/providers/chatgptExport.js";
 import { parseClaudeCodeFile } from "../server/providers/claudeCode.js";
 import { parseCodexFile } from "../server/providers/codex.js";
@@ -229,6 +230,16 @@ describe("OrbitLog Parsers & Storage", () => {
     expect(bundle!.session.outputTokens).toBe(600);
     expect(bundle!.session.durationMs).toBe(19000);
     expect(bundle!.session.toolCallCount).toBe(1);
+
+    // Verify Codex explicitTotals are attributed to its model in model leaderboard
+    const store = new OrbitStore(":memory:");
+    store.upsertBundle(bundle!);
+    const stats = computeStatsOverview(store, { mode: "local" });
+    const codexModel = stats.models.find((m) => m.model === "gpt-5.3-codex");
+    expect(codexModel).toBeDefined();
+    expect(codexModel!.totalTokens).toBe(9600);
+    expect(codexModel!.estimatedCostUsd).toBeGreaterThan(0);
+    store.close();
   });
 
   it("parses ChatGPT export JSON and exports offline HTML & Markdown", () => {
@@ -339,5 +350,205 @@ describe("OrbitLog Parsers & Storage", () => {
     expect(bundles[0].session.toolCallCount).toBe(1);
     expect(bundles[0].session.inputTokens).toBe(3200);
     expect(bundles[0].session.outputTokens).toBe(480);
+
+    // Verify SQLite FK integrity when storing Cursor sessions with bubbleId + toolFormerData
+    const store = new OrbitStore(":memory:");
+    store.upsertBundle(bundles[0]);
+    const detail = store.getSessionDetail(bundles[0].session.id);
+    expect(detail).not.toBeNull();
+    expect(detail!.messages[1].toolCalls.length).toBe(1);
+    expect(detail!.messages[1].toolCalls[0].name).toBe("edit_file");
+    store.close();
+  });
+
+  it("supports persistent stars/tags/notes surviving re-scan, CJK search, and parent-child navigation", () => {
+    const store = new OrbitStore(":memory:");
+    ensureDemoSeeded(store);
+
+    // CJK phrase search in both searchMessages and listSessions
+    const hits = store.searchMessages({ query: "令牌桶", isDemo: true });
+    expect(hits.length).toBeGreaterThan(0);
+    const matchedSessions = store.listSessions({ search: "令牌桶", isDemo: true });
+    expect(matchedSessions.total).toBeGreaterThan(0);
+
+    // Parent <-> child subagent navigation
+    const parentId = "antigravity:demo-agy-arch-001";
+    const childId = "antigravity:demo-agy-sub-002";
+    const parentDetail = store.getSessionDetail(parentId);
+    expect(parentDetail?.childSessions.some((c) => c.id === childId)).toBe(true);
+    const childDetail = store.getSessionDetail(childId);
+    expect(childDetail?.parentSession?.id).toBe(parentId);
+
+    // Persistent annotations survive upsertBundle re-scan
+    store.setAnnotation(parentId, {
+      starred: true,
+      tags: ["架构", "限流"],
+      note: "令牌桶双层降级方案值得复用",
+    });
+    const starredList = store.listSessions({
+      isDemo: true,
+      starredOnly: true,
+      tag: "限流",
+    });
+    expect(starredList.total).toBe(1);
+    expect(starredList.items[0].starred).toBe(true);
+    expect(starredList.items[0].tags).toContain("架构");
+    expect(store.listTags(true).find((t) => t.tag === "限流")?.count).toBe(1);
+
+    // Re-upsert same session bundle and verify annotation survives
+    store.upsertBundle({
+      session: parentDetail!.session,
+      messages: parentDetail!.messages,
+      artifacts: parentDetail!.artifacts,
+    });
+    const afterRescan = store.getSessionDetail(parentId);
+    expect(afterRescan?.session.starred).toBe(true);
+    expect(afterRescan?.session.tags).toEqual(["架构", "限流"]);
+    expect(afterRescan?.session.note).toBe("令牌桶双层降级方案值得复用");
+    store.close();
+  });
+
+  it("escapes XSS payloads in offline HTML archive and preserves code block newlines", () => {
+    const store = new OrbitStore(":memory:");
+    ensureDemoSeeded(store);
+    const detail = store.getSessionDetail("antigravity:demo-agy-arch-001")!;
+    detail.session.title = 'Dangerous <img src=x onerror="alert(1)"> Title';
+    detail.session.starred = true;
+    detail.session.tags = ["sec"];
+    detail.session.note = "Check <script>xss</script>";
+    detail.messages[0].content =
+      "Hello <script>bad()</script>\n\n```ts\nconst a = 1;\nconst b = 2;\n```";
+
+    const html = buildOfflineHtmlArchive([detail], {
+      title: 'Archive "Test" <tag>',
+      accentColor: "javascript:alert(1)",
+    });
+
+    // Invalid accent rejected back to default hex
+    expect(html).toContain("--accent: #7c6af7;");
+    // Raw script tags must not leak into serialized JSON or static HTML
+    expect(html).not.toContain("<script>bad()</script>");
+    expect(html).not.toContain("<script>xss</script>");
+    // Escaper helper + copy code button present
+    expect(html).toContain("function esc(str)");
+    expect(html).toContain("copy-code-btn");
+    // Code block keeps raw newline without injected <br/> inside <pre><code>
+    expect(html).toContain("const a = 1;\\nconst b = 2;");
+    expect(html).not.toContain("const a = 1;<br/>const b = 2;");
+
+    const md = buildMarkdownExport([detail]);
+    expect(md).toContain("starred: true");
+    expect(md).toContain("cache_saved_usd:");
+    expect(md).toContain("## 个人备注");
+    store.close();
+  });
+
+  it("parses CC Switch db (rollups + proxy_request_logs) and deduplicates against live sessions", () => {
+    const dir = makeTmpDir();
+    const ccsPath = path.join(dir, "cc-switch.db");
+    const db = new Database(ccsPath);
+    db.exec(`
+      CREATE TABLE usage_daily_rollups (
+        date TEXT, app_type TEXT, provider_id TEXT, model TEXT, request_model TEXT,
+        pricing_model TEXT, request_count INTEGER, success_count INTEGER,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+        cache_creation_tokens INTEGER, total_cost_usd TEXT, avg_latency_ms REAL,
+        input_token_semantics INTEGER
+      );
+      CREATE TABLE proxy_request_logs (
+        request_id TEXT, provider_id TEXT, app_type TEXT, model TEXT, request_model TEXT,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+        cache_creation_tokens INTEGER, total_cost_usd TEXT, session_id TEXT,
+        created_at INTEGER, input_token_semantics INTEGER
+      );
+    `);
+
+    // Historical rollup from 2026-06-15 (sem=2 -> input_tokens excludes cache_read)
+    db.prepare(
+      `INSERT INTO usage_daily_rollups VALUES (?, ?, 'p1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, ?)`
+    ).run(
+      "2026-06-15",
+      "codex",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol",
+      50,
+      50,
+      100_000,
+      20_000,
+      900_000,
+      0,
+      "2.50",
+      2
+    );
+
+    // Granular log for a deleted Codex session (sem=1 -> input_tokens ALREADY includes cache_read)
+    const ts = Math.floor(Date.parse("2026-12-20T10:00:00Z") / 1000);
+    db.prepare(
+      `INSERT INTO proxy_request_logs VALUES ('r1', 'p1', 'codex', 'gpt-6.3-astra', 'gpt-6.3-astra', 50000, 1000, 40000, 0, '0.15', 'deleted-sess-1', ?, 1)`
+    ).run(ts);
+
+    // Granular log for a LIVE Antigravity session that ALSO exists in OrbitLog sessions (must be skipped!)
+    db.prepare(
+      `INSERT INTO proxy_request_logs VALUES ('r2', 'p2', 'agy', 'gemini-4-neon-high', 'gemini-4-neon-high', 12000, 850, 9000, 0, '0.05', 'agy-live-1', ?, 2)`
+    ).run(ts);
+    db.close();
+
+    const ledgerEntries = parseCcSwitchDb(ccsPath);
+    expect(ledgerEntries.length).toBe(3);
+
+    const store = new OrbitStore(":memory:");
+    // Insert live Antigravity session with externalId 'agy-live-1'
+    const convDir = path.join(dir, "brain", "agy-live-1");
+    const logDir = path.join(convDir, ".system_generated", "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const tp = path.join(logDir, "transcript.jsonl");
+    fs.writeFileSync(
+      tp,
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: "2026-12-20T10:00:00Z",
+          content: "Test live session",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-20T10:00:05Z",
+          model: "gemini-4-neon-high",
+          input_tokens: 12000,
+          cache_read_tokens: 9000,
+          output_tokens: 850,
+          content: "Done.",
+        }),
+      ].join("\n"),
+      "utf8"
+    );
+    const liveBundle = parseAntigravityTranscriptFile(tp, {
+      conversationId: "agy-live-1",
+      channel: "t3_acp",
+    })!;
+    store.upsertBundle(liveBundle);
+    store.replaceLedgerByPrefix("cc_switch_", ledgerEntries, false);
+
+    // Overall stats: live agy (21,850) + rollup codex (1,020,000) + deleted codex log (51,000) = 1,092,850
+    // Live agy log from cc-switch must NOT be double counted!
+    const allStats = computeStatsOverview(store, { mode: "local" });
+    expect(allStats.totals.totalTokens).toBe(21_850 + 1_020_000 + 51_000);
+    expect(allStats.totals.requests).toBe(1 + 50 + 1);
+    expect(allStats.totals.ledgerSources).toContain("CC Switch");
+
+    // Provider-filtered stats: codex only still keeps full provider list for switcher bar
+    const codexStats = computeStatsOverview(store, {
+      mode: "local",
+      provider: "codex",
+    });
+    expect(codexStats.activeProvider).toBe("codex");
+    expect(codexStats.totals.totalTokens).toBe(1_020_000 + 51_000);
+    expect(codexStats.providers.length).toBe(2);
+    store.close();
   });
 });

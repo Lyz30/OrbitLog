@@ -73,21 +73,50 @@ const PRICING_RULES: Array<{ match: RegExp; pricing: ModelPricing }> = [
       outputPerMillion: 0.42,
     },
   },
+  // Qwen family
+  {
+    match: /qwen.*(max|coder-max)/i,
+    pricing: {
+      inputPerMillion: 1.6,
+      cacheReadPerMillion: 0.32,
+      cacheWritePerMillion: 1.6,
+      outputPerMillion: 6.4,
+    },
+  },
+  {
+    match: /qwen/i,
+    pricing: {
+      inputPerMillion: 0.4,
+      cacheReadPerMillion: 0.08,
+      cacheWritePerMillion: 0.4,
+      outputPerMillion: 1.2,
+    },
+  },
+  // GLM & MiniMax families
+  {
+    match: /(glm|minimax)/i,
+    pricing: {
+      inputPerMillion: 0.5,
+      cacheReadPerMillion: 0.1,
+      cacheWritePerMillion: 0.5,
+      outputPerMillion: 2.0,
+    },
+  },
   // OpenAI / Codex / GPT family
   {
-    match: /gpt-?(4o-mini|5-mini|4\.1-mini|nano)/i,
+    match: /gpt-?(4o-mini|5-mini|4\.1-mini|nano|6-luna)/i,
     pricing: {
       inputPerMillion: 0.25,
-      cacheReadPerMillion: 0.06,
+      cacheReadPerMillion: 0.025,
       cacheWritePerMillion: 0.25,
       outputPerMillion: 1.0,
     },
   },
   {
-    match: /(gpt-|o1|o3|o4|codex)/i,
+    match: /(gpt-|o1|o3|o4|codex|astra|terra|sol)/i,
     pricing: {
       inputPerMillion: 2.5,
-      cacheReadPerMillion: 0.625,
+      cacheReadPerMillion: 0.25,
       cacheWritePerMillion: 2.5,
       outputPerMillion: 10.0,
     },
@@ -214,12 +243,13 @@ export function classifyTool(toolName: string): {
 }
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
-  antigravity: "Antigravity (反重力)",
+  antigravity: "Antigravity",
   claude_code: "Claude Code",
   codex: "OpenAI Codex",
+  cursor: "Cursor",
+  gemini: "Gemini",
   chatgpt: "ChatGPT",
   claude_web: "Claude Web",
-  cursor: "Cursor",
 };
 
 export const TOOL_CATEGORY_LABELS: Record<ToolCategory, string> = {
