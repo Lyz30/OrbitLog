@@ -298,17 +298,31 @@ export function HourlyRhythmChart({ data }: { data: HourlyActivity[] }) {
   );
 }
 
+const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+function parseYmdLocal(ymd: string): Date | null {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+}
+
 /**
- * Full 53-week (365-day) calendar heatmap aligned Monday..Sunday with month headers
- * and CC-Switch-style summary strip + instant hover tooltip.
+ * Adaptive calendar usage heatmap that responds dynamically to the selected dateRange:
+ * - "7d": 7-day detailed daily heat cards
+ * - "30d": 30-day calendar heat matrix (Mon..Sun rows with date numbers)
+ * - "90d": ~14-week compact heatmap
+ * - "1y": 53-week annual heatmap
+ * - "all": exact span from earliest active date (min 13 weeks) up to today
  */
 export function AnnualUsageHeatmap({
   data,
-  weeks = 53,
+  dateRange = "all",
+  earliestDate = null,
   currency = "CNY",
 }: {
   data: DailyActivity[];
-  weeks?: number;
+  dateRange?: "all" | "7d" | "30d" | "90d" | "1y";
+  earliestDate?: string | null;
   currency?: CurrencyMode;
 }) {
   const [hovered, setHovered] = useState<{
@@ -320,64 +334,320 @@ export function AnnualUsageHeatmap({
 
   const byDate = new Map(data.map((d) => [d.date, d]));
 
-  // Align grid so each column is Mon (0) .. Sun (6) and last column contains today
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const todayDowMon = (today.getDay() + 6) % 7; // Mon=0..Sun=6
-  const endSunday = new Date(today.getTime() + (6 - todayDowMon) * 86_400_000);
-  const startMonday = new Date(
-    endSunday.getTime() - (weeks * 7 - 1) * 86_400_000
-  );
+  const todayMs = today.getTime();
 
-  interface Cell {
+  // Compute exact inclusive start date of the selected range
+  let rangeStart = new Date(todayMs);
+  if (dateRange === "7d") {
+    rangeStart.setDate(rangeStart.getDate() - 6);
+  } else if (dateRange === "30d") {
+    rangeStart.setDate(rangeStart.getDate() - 29);
+  } else if (dateRange === "90d") {
+    rangeStart.setDate(rangeStart.getDate() - 89);
+  } else if (dateRange === "1y") {
+    rangeStart.setDate(rangeStart.getDate() - 364);
+  } else {
+    // "all": align to earliest data point (at least 90 days so sparse data still looks balanced)
+    const parsedEarliest = earliestDate ? parseYmdLocal(earliestDate) : null;
+    const minFallback = new Date(todayMs);
+    minFallback.setDate(minFallback.getDate() - 89);
+    if (parsedEarliest && parsedEarliest.getTime() < minFallback.getTime()) {
+      rangeStart = parsedEarliest;
+    } else if (parsedEarliest) {
+      rangeStart = parsedEarliest;
+    } else {
+      rangeStart = new Date(todayMs);
+      rangeStart.setDate(rangeStart.getDate() - 364);
+    }
+  }
+  rangeStart.setHours(0, 0, 0, 0);
+  const rangeStartMs = rangeStart.getTime();
+
+  // Build exact days in [rangeStart, today] for summary totals & color scale
+  interface DayDatum {
     date: string;
+    dt: Date;
     tokens: number;
     requests: number;
     costUsd: number;
-    isFuture: boolean;
+    inRange: boolean;
     level: number;
   }
 
-  const rawCells: Array<Omit<Cell, "level">> = [];
   let windowTokens = 0;
   let windowReqs = 0;
   let windowCostUsd = 0;
+  const activeVals: number[] = [];
 
-  for (let i = 0; i < weeks * 7; i++) {
-    const dt = new Date(startMonday.getTime() + i * 86_400_000);
+  for (let ms = rangeStartMs; ms <= todayMs; ms += 86_400_000) {
+    const dt = new Date(ms);
     const key = toLocalDateString(dt);
-    const isFuture = dt.getTime() > today.getTime();
-    const item = isFuture ? undefined : byDate.get(key);
-    const tokens = item?.totalTokens ?? 0;
-    const requests = item ? item.requests || item.sessions : 0;
-    const costUsd = item?.estimatedCostUsd ?? 0;
-    if (!isFuture) {
-      windowTokens += tokens;
-      windowReqs += requests;
-      windowCostUsd += costUsd;
+    const item = byDate.get(key);
+    if (item) {
+      windowTokens += item.totalTokens;
+      windowReqs += item.requests || item.sessions;
+      windowCostUsd += item.estimatedCostUsd;
+      if (item.totalTokens > 0) activeVals.push(item.totalTokens);
     }
-    rawCells.push({ date: key, tokens, requests, costUsd, isFuture });
   }
 
-  // Use 95th percentile of active days so one extreme outlier doesn't flatten the whole year
-  const activeVals = rawCells
-    .filter((c) => !c.isFuture && c.tokens > 0)
-    .map((c) => c.tokens)
-    .sort((a, b) => a - b);
+  activeVals.sort((a, b) => a - b);
   const scaleRef =
     activeVals.length > 0
-      ? activeVals[Math.min(activeVals.length - 1, Math.floor(activeVals.length * 0.92))]
+      ? activeVals[
+          Math.min(activeVals.length - 1, Math.floor(activeVals.length * 0.92))
+        ]
       : 1;
 
-  const cells: Cell[] = rawCells.map((c) => {
-    if (c.isFuture || c.tokens === 0) return { ...c, level: 0 };
-    const ratio = c.tokens / Math.max(1, scaleRef);
-    const level =
-      ratio < 0.2 ? 1 : ratio < 0.45 ? 2 : ratio < 0.75 ? 3 : 4;
-    return { ...c, level };
-  });
+  const toLevel = (tokens: number): number => {
+    if (tokens <= 0) return 0;
+    const ratio = tokens / Math.max(1, scaleRef);
+    return ratio < 0.2 ? 1 : ratio < 0.45 ? 2 : ratio < 0.75 ? 3 : 4;
+  };
 
-  // Month label positions per week column
+  const opacities = [0.09, 0.3, 0.54, 0.78, 1];
+  const rangeStartStr = toLocalDateString(rangeStart);
+  const rangeEndStr = toLocalDateString(today);
+
+  // Header strip shared by all views
+  const headerBar = (
+    <div className="flex items-baseline justify-between flex-wrap gap-2">
+      <div className="flex items-baseline gap-2.5 flex-wrap">
+        <span className="text-xs font-semibold code-font">
+          {rangeStartStr} – {rangeEndStr}
+        </span>
+        <span
+          className="text-xs code-font"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {fmtTokensCn(windowTokens)} · {fmtRequestsCn(windowReqs)} ·{" "}
+          {fmtCost(windowCostUsd, currency)}
+        </span>
+      </div>
+      <div
+        className="text-[11px] code-font min-h-[16px]"
+        style={{ color: hovered ? "var(--text)" : "var(--text-muted)" }}
+      >
+        {hovered
+          ? `${hovered.date} · ${fmtTokens(hovered.tokens)} tok · ${hovered.requests.toLocaleString()} 请求 · ${fmtCost(hovered.costUsd, currency)}`
+          : "悬停方块查看当日用量"}
+      </div>
+    </div>
+  );
+
+  const legendFooter = (label: string) => (
+    <div
+      className="flex items-center justify-between text-[11px]"
+      style={{ color: "var(--text-muted)" }}
+    >
+      <span>{label}</span>
+      <div className="flex items-center gap-1">
+        <span>少</span>
+        {opacities.map((op, i) => (
+          <span
+            key={i}
+            className="inline-block w-2.5 h-2.5 rounded-[2px]"
+            style={{
+              background: i === 0 ? "var(--border-strong)" : "var(--accent)",
+              opacity: op,
+            }}
+          />
+        ))}
+        <span>多</span>
+      </div>
+    </div>
+  );
+
+  // View 1: 7-day spacious daily heat cards
+  if (dateRange === "7d") {
+    const days7: DayDatum[] = [];
+    for (let ms = rangeStartMs; ms <= todayMs; ms += 86_400_000) {
+      const dt = new Date(ms);
+      const key = toLocalDateString(dt);
+      const item = byDate.get(key);
+      const tokens = item?.totalTokens ?? 0;
+      days7.push({
+        date: key,
+        dt,
+        tokens,
+        requests: item ? item.requests || item.sessions : 0,
+        costUsd: item?.estimatedCostUsd ?? 0,
+        inRange: true,
+        level: toLevel(tokens),
+      });
+    }
+
+    return (
+      <div className="flex flex-col gap-3" onMouseLeave={() => setHovered(null)}>
+        {headerBar}
+        <div className="grid grid-cols-2 sm:grid-cols-7 gap-2">
+          {days7.map((c) => {
+            const dow = WEEKDAY_NAMES[(c.dt.getDay() + 6) % 7];
+            const heatAlpha =
+              c.level === 0
+                ? 0.04
+                : c.level === 1
+                  ? 0.14
+                  : c.level === 2
+                    ? 0.24
+                    : c.level === 3
+                      ? 0.36
+                      : 0.5;
+            return (
+              <div
+                key={c.date}
+                onMouseEnter={() => setHovered(c)}
+                className="rounded-xl p-3 flex flex-col gap-1.5 transition-transform hover:-translate-y-0.5 cursor-pointer border"
+                style={{
+                  background: `color-mix(in srgb, var(--accent) ${Math.round(heatAlpha * 100)}%, var(--bg-subtle))`,
+                  borderColor:
+                    hovered?.date === c.date
+                      ? "var(--accent)"
+                      : "var(--border)",
+                }}
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold code-font">{c.date.slice(5)}</span>
+                  <span style={{ color: "var(--text-muted)" }}>{dow}</span>
+                </div>
+                <div className="text-base font-bold code-font">
+                  {c.tokens > 0 ? fmtTokens(c.tokens) : "—"}
+                </div>
+                <div
+                  className="text-[10px] code-font truncate"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {c.requests > 0
+                    ? `${c.requests.toLocaleString()} 请求 · ${fmtCost(c.costUsd, currency)}`
+                    : "无记录"}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {legendFooter("最近 7 天每日用量热力卡片")}
+      </div>
+    );
+  }
+
+  // View 2: 30-day calendar matrix (Mon..Sun columns x ~5 rows with day numbers)
+  if (dateRange === "30d") {
+    const startDow = (rangeStart.getDay() + 6) % 7;
+    const gridStart = new Date(rangeStartMs - startDow * 86_400_000);
+    const todayDow = (today.getDay() + 6) % 7;
+    const gridEnd = new Date(todayMs + (6 - todayDow) * 86_400_000);
+    const cells: DayDatum[] = [];
+
+    for (let ms = gridStart.getTime(); ms <= gridEnd.getTime(); ms += 86_400_000) {
+      const dt = new Date(ms);
+      const key = toLocalDateString(dt);
+      const inRange = ms >= rangeStartMs && ms <= todayMs;
+      const item = inRange ? byDate.get(key) : undefined;
+      const tokens = item?.totalTokens ?? 0;
+      cells.push({
+        date: key,
+        dt,
+        tokens,
+        requests: item ? item.requests || item.sessions : 0,
+        costUsd: item?.estimatedCostUsd ?? 0,
+        inRange,
+        level: inRange ? toLevel(tokens) : 0,
+      });
+    }
+
+    return (
+      <div className="flex flex-col gap-3" onMouseLeave={() => setHovered(null)}>
+        {headerBar}
+        <div className="grid grid-cols-7 gap-1.5">
+          {WEEKDAY_NAMES.map((w) => (
+            <div
+              key={w}
+              className="text-[10px] text-center font-medium pb-0.5"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {w}
+            </div>
+          ))}
+          {cells.map((c) => {
+            const heatPct =
+              !c.inRange || c.level === 0
+                ? 0
+                : c.level === 1
+                  ? 18
+                  : c.level === 2
+                    ? 34
+                    : c.level === 3
+                      ? 52
+                      : 72;
+            return (
+              <div
+                key={c.date}
+                onMouseEnter={() => {
+                  if (c.inRange) setHovered(c);
+                }}
+                className="rounded-lg px-2 py-1.5 min-h-[44px] flex flex-col justify-between transition-all border"
+                style={{
+                  opacity: c.inRange ? 1 : 0.2,
+                  cursor: c.inRange ? "pointer" : "default",
+                  background:
+                    heatPct > 0
+                      ? `color-mix(in srgb, var(--accent) ${heatPct}%, var(--bg-subtle))`
+                      : "var(--bg-subtle)",
+                  borderColor:
+                    hovered?.date === c.date
+                      ? "var(--accent)"
+                      : "var(--border)",
+                }}
+              >
+                <span
+                  className="text-[10px] code-font leading-none"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {c.dt.getDate() === 1 ? `${c.dt.getMonth() + 1}月1日` : c.date.slice(5)}
+                </span>
+                <span className="text-[11px] font-bold code-font truncate mt-1">
+                  {c.inRange && c.tokens > 0 ? fmtTokens(c.tokens) : ""}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        {legendFooter("最近 30 天日历用量热力矩阵")}
+      </div>
+    );
+  }
+
+  // View 3: Multi-week GitHub/CC-Switch column heatmap ("90d", "1y", "all")
+  const startDow = (rangeStart.getDay() + 6) % 7;
+  const startMonday = new Date(rangeStartMs - startDow * 86_400_000);
+  const todayDow = (today.getDay() + 6) % 7;
+  const endSunday = new Date(todayMs + (6 - todayDow) * 86_400_000);
+  const weeks = Math.max(
+    1,
+    Math.round((endSunday.getTime() - startMonday.getTime()) / (7 * 86_400_000)) + 1
+  );
+
+  const cells: DayDatum[] = [];
+  for (let i = 0; i < weeks * 7; i++) {
+    const dt = new Date(startMonday.getTime() + i * 86_400_000);
+    const ms = dt.getTime();
+    const key = toLocalDateString(dt);
+    const inRange = ms >= rangeStartMs && ms <= todayMs;
+    const item = inRange ? byDate.get(key) : undefined;
+    const tokens = item?.totalTokens ?? 0;
+    cells.push({
+      date: key,
+      dt,
+      tokens,
+      requests: item ? item.requests || item.sessions : 0,
+      costUsd: item?.estimatedCostUsd ?? 0,
+      inRange,
+      level: inRange ? toLevel(tokens) : 0,
+    });
+  }
+
   const monthLabels: Array<{ col: number; label: string }> = [];
   let lastMonth = -1;
   for (let col = 0; col < weeks; col++) {
@@ -389,34 +659,11 @@ export function AnnualUsageHeatmap({
     }
   }
 
-  const opacities = [0.09, 0.3, 0.54, 0.78, 1];
-  const rangeStartStr = toLocalDateString(startMonday);
-  const rangeEndStr = toLocalDateString(today);
+  const cellSize = weeks <= 18 ? 16 : 13;
 
   return (
     <div className="flex flex-col gap-3" onMouseLeave={() => setHovered(null)}>
-      <div className="flex items-baseline justify-between flex-wrap gap-2">
-        <div className="flex items-baseline gap-2.5 flex-wrap">
-          <span className="text-xs font-semibold">
-            {rangeStartStr} – {rangeEndStr}
-          </span>
-          <span
-            className="text-xs code-font"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {fmtTokensCn(windowTokens)} · {fmtRequestsCn(windowReqs)} ·{" "}
-            {fmtCost(windowCostUsd, currency)}
-          </span>
-        </div>
-        <div
-          className="text-[11px] code-font min-h-[16px]"
-          style={{ color: hovered ? "var(--text)" : "var(--text-muted)" }}
-        >
-          {hovered
-            ? `${hovered.date} · ${fmtTokens(hovered.tokens)} tok · ${hovered.requests.toLocaleString()} 请求 · ${fmtCost(hovered.costUsd, currency)}`
-            : "悬停方块查看当日用量"}
-        </div>
-      </div>
+      {headerBar}
 
       <div className="overflow-x-auto pb-1">
         <div className="inline-flex flex-col gap-1 min-w-full">
@@ -425,7 +672,7 @@ export function AnnualUsageHeatmap({
             <div
               className="grid flex-1 gap-[3px]"
               style={{
-                gridTemplateColumns: `repeat(${weeks}, minmax(11px, 1fr))`,
+                gridTemplateColumns: `repeat(${weeks}, minmax(${cellSize - 2}px, 1fr))`,
               }}
             >
               {Array.from({ length: weeks }, (_, col) => {
@@ -443,12 +690,12 @@ export function AnnualUsageHeatmap({
             </div>
           </div>
 
-          {/* Weekday labels + 53-week grid */}
+          {/* Weekday labels + week grid */}
           <div className="flex gap-1.5 items-stretch">
             <div
               className="w-7 shrink-0 grid text-[10px] leading-none items-center"
               style={{
-                gridTemplateRows: "repeat(7, 13px)",
+                gridTemplateRows: `repeat(7, ${cellSize}px)`,
                 gap: "3px",
                 color: "var(--text-muted)",
               }}
@@ -465,8 +712,8 @@ export function AnnualUsageHeatmap({
             <div
               className="grid flex-1 gap-[3px]"
               style={{
-                gridTemplateColumns: `repeat(${weeks}, minmax(11px, 1fr))`,
-                gridTemplateRows: "repeat(7, 13px)",
+                gridTemplateColumns: `repeat(${weeks}, minmax(${cellSize - 2}px, 1fr))`,
+                gridTemplateRows: `repeat(7, ${cellSize}px)`,
                 gridAutoFlow: "column",
               }}
             >
@@ -474,14 +721,14 @@ export function AnnualUsageHeatmap({
                 <div
                   key={c.date}
                   onMouseEnter={() => {
-                    if (!c.isFuture) setHovered(c);
+                    if (c.inRange) setHovered(c);
                   }}
                   className="rounded-[3px] transition-transform hover:scale-125"
                   style={{
-                    cursor: c.isFuture ? "default" : "pointer",
+                    cursor: c.inRange ? "pointer" : "default",
                     background:
                       c.level === 0 ? "var(--border-strong)" : "var(--accent)",
-                    opacity: c.isFuture ? 0.03 : opacities[c.level],
+                    opacity: !c.inRange ? 0.03 : opacities[c.level],
                   }}
                 />
               ))}
@@ -490,26 +737,13 @@ export function AnnualUsageHeatmap({
         </div>
       </div>
 
-      <div
-        className="flex items-center justify-between text-[11px]"
-        style={{ color: "var(--text-muted)" }}
-      >
-        <span>最近 {weeks} 周每日用量热力图</span>
-        <div className="flex items-center gap-1">
-          <span>少</span>
-          {opacities.map((op, i) => (
-            <span
-              key={i}
-              className="inline-block w-2.5 h-2.5 rounded-[2px]"
-              style={{
-                background: i === 0 ? "var(--border-strong)" : "var(--accent)",
-                opacity: op,
-              }}
-            />
-          ))}
-          <span>多</span>
-        </div>
-      </div>
+      {legendFooter(
+        dateRange === "90d"
+          ? `最近 90 天（${weeks} 周）每日用量热力图`
+          : dateRange === "1y"
+            ? `最近 1 年（${weeks} 周）每日用量热力图`
+            : `全部历史（共 ${weeks} 周）每日用量热力图`
+      )}
     </div>
   );
 }

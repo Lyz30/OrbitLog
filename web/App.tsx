@@ -24,13 +24,15 @@ import { ReportPosterView } from "./components/ReportPosterView";
 import { type SessionDrilldown, SessionsView } from "./components/SessionsView";
 
 type TabId = "overview" | "sessions" | "poster" | "hub";
-type DateRangePreset = "all" | "7d" | "30d" | "90d" | "1y";
+export type DateRangePreset = "all" | "7d" | "30d" | "90d" | "1y";
 
 function presetToStartDate(preset: DateRangePreset): string | undefined {
   if (preset === "all") return undefined;
   const days =
     preset === "7d" ? 7 : preset === "30d" ? 30 : preset === "90d" ? 90 : 365;
-  const dt = new Date(Date.now() - days * 86_400_000);
+  const dt = new Date();
+  dt.setHours(0, 0, 0, 0);
+  dt.setDate(dt.getDate() - (days - 1));
   return toLocalDateString(dt);
 }
 
@@ -461,6 +463,7 @@ export function App() {
                 <DashboardView
                   stats={stats}
                   activeProvider={dashboardProvider}
+                  dateRange={dateRange}
                   currency={currency}
                   onSelectProvider={handleProviderChange}
                   onDrilldown={(filter) => openSessionsWith(filter)}

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { ProviderId, StatsOverview } from "../../shared/types";
 import { type CurrencyMode, fmtCost, fmtTokens } from "../api";
+import type { DateRangePreset } from "../App";
 import {
   AnnualUsageHeatmap,
   AreaTrendChart,
@@ -36,12 +37,14 @@ export const PROVIDER_COLORS: Record<string, string> = {
 export function DashboardView({
   stats,
   activeProvider,
+  dateRange,
   currency,
   onSelectProvider,
   onDrilldown,
 }: {
   stats: StatsOverview;
   activeProvider: ProviderId | "all";
+  dateRange: DateRangePreset;
   currency: CurrencyMode;
   onSelectProvider: (provider: ProviderId | "all") => void;
   onDrilldown: (filter: {
@@ -187,12 +190,24 @@ export function DashboardView({
         })}
       </div>
 
-      {/* Full-Year 53-Week Usage Heatmap */}
+      {/* Adaptive Usage Heatmap (follows topbar dateRange preset) */}
       <div className="card p-5 flex flex-col gap-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Flame size={16} style={{ color: "var(--accent)" }} />
-            <h3 className="text-sm font-semibold m-0">用量热力图（近 53 周）</h3>
+            <h3 className="text-sm font-semibold m-0">
+              用量热力图（
+              {dateRange === "7d"
+                ? "近 7 天"
+                : dateRange === "30d"
+                  ? "近 30 天"
+                  : dateRange === "90d"
+                    ? "近 90 天"
+                    : dateRange === "1y"
+                      ? "近 1 年 / 53 周"
+                      : "全部时间"}
+              ）
+            </h3>
           </div>
           <span
             className="text-xs code-font"
@@ -201,7 +216,12 @@ export function DashboardView({
             最长连续活跃 {t.longestStreakDays} 天 · 累计 {t.activeDays} 活跃日
           </span>
         </div>
-        <AnnualUsageHeatmap data={stats.daily} weeks={53} currency={currency} />
+        <AnnualUsageHeatmap
+          data={stats.daily}
+          dateRange={dateRange}
+          earliestDate={stats.dateRange.start}
+          currency={currency}
+        />
       </div>
 
       {/* Daily Trend & 24h Rhythm */}
